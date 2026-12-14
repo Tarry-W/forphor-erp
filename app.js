@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-11-18b';
+const APP_VERSION = '2026-12-13c';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -18,16 +18,16 @@ const TYPES = {
 };
 const CH_TYPES = { sale: '直营', whole: '订货', drop: '代发', gift: '赠送', consign: '寄售' };
 const fits = (c, need) => c.type === need || (need === 'sale' && (c.type === 'drop' || c.type === 'whole'));
-const EYE = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF = EYE.replace('</svg>', '<path d="M4 4l16 16"/></svg>');
-const VIEWS = [['stock', '库存'], ['ledger', '流水'], ['settle', '对账'], ['products', '产品'], ['channels', '渠道'], ['settings', '设置']];
+const VIEWS = [['stock', '库存'], ['ship', '出货'], ['ledger', '流水'], ['settle', '对账'], ['products', '产品'], ['channels', '渠道'], ['settings', '设置']];
 
 /* ---------- 存储层 ----------
    本机版：页面里带着 data/seed.js，数据存在这个浏览器里。
    线上版：页面里没有内置数据，数据存在 GitHub 私有仓库的 data.json，每次修改自动写回；两人同时改时按每条记录合并。 */
 const CLOUD = !window.FORPHOR_SEED;
 const CKEY = 'forphor-erp-cloud', CACHE = 'forphor-erp-cache-v1';
-const EMPTY = () => ({ version: 6, products: [], channels: [], tx: [], settles: [], view: {}, patches: [] });
+const EMPTY = () => ({ version: 6, products: [], channels: [], tx: [], settles: [], ships: [], view: {}, patches: [] });
 const clone = o => o == null ? o : JSON.parse(JSON.stringify(o));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const Store = {
@@ -120,7 +120,7 @@ const Cloud = {
 };
 let S = Store.load();
 let user = (() => { try { return localStorage.getItem(UKEY); } catch (e) { return null; } })() || USERS[0];
-const ui = { cclosed: {}, q: '', act: null, show: 'all', cat: '', gen: null, smode: 'sold', simp: null, sopen: {}, scal: false, scalAdd: [], open: {}, closed: {}, lq: '', lt: '', lc: '', lh: false, lmax: 200, pq: '', pf: '', sch: '' };
+const ui = { addto: null, addch: null, edit: false, rn: null, lp: '', cclosed: {}, q: '', act: null, show: 'all', cat: '', gen: null, smode: 'sold', simp: null, sopen: {}, scal: false, scalAdd: [], open: {}, closed: {}, lq: '', lt: '', lc: '', lh: false, lmax: 200, pq: '', pf: '', sch: '' };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -161,6 +161,7 @@ function compute() {
     }
   }
   for (const k in m) m[k].out = Object.values(m[k].ch).reduce((a, b) => a + b, 0);
+  for (const p of S.products) if (p.stockOnly && m[p.id]) { m[p.id].sold = 0; m[p.id].out = 0; m[p.id].so = true; }   // 灯架：只看本仓，卖出记在灯罩上
   return m;
 }
 const num = (v, cls = '') => `<td class="n ${v === 0 ? 'zero' : v < 0 ? 'neg' : ''} ${cls}">${v}</td>`;
@@ -242,11 +243,17 @@ function addProduct(name, series, cat) {
 
 /* ---------- 库存（可直接改数字的表格） ---------- */
 const GSHORT = { sale: '直营', whole: '订货', drop: '代发', gift: '赠送', consign: '寄售' };
+function autoShort(n) {   // 表头简称：「淘宝 TAO」→ 淘宝，「寄售（未分店）」→ 未分店；自己填了简称就用自己的
+  n = String(n || '').trim(); let m = n.match(/^.+?[（(](.+)[）)]$/); if (m) return m[1].trim();
+  m = n.match(/^([\u3400-\u9fff]+)\s+[A-Za-z][A-Za-z ]*$/); return m ? m[1] : n;
+}
+const chShort = c => c ? (c.short || autoShort(c.name)) : '';
+function commitShort(inp) { const c = C(inp.dataset.short); if (c) { const v = inp.value.trim(); if (!v || v === autoShort(c.name)) delete c.short; else c.short = v; save(); } ui.rn = null; render(); }
 const GROUPS0 = 0, GROUPS = [['sale', '直营'], ['whole', '订货（对方直接买货，发出即卖出）'], ['drop', '代发（有订单才发，发出即售出）'], ['gift', '赠送'], ['consign', '寄售（现在还在店里的数量，仍属于我们）']];
-function viewState() { S.view = S.view || {}; S.view.hideSeries = S.view.hideSeries || []; S.view.hideCat = S.view.hideCat || []; S.view.catOrder = S.view.catOrder || [...CATS4, '']; S.view.order = (S.view.order || []).filter(t => GSHORT[t]); for (const [t] of GROUPS) if (!S.view.order.includes(t)) { const i = t === 'whole' ? S.view.order.indexOf('sale') : -1; if (i >= 0) S.view.order.splice(i + 1, 0, t); else S.view.order.push(t); } S.view.fold = S.view.fold || {}; return S.view; }
+function viewState() { S.view = S.view || {}; if (!S.view.soInit) { S.view.soInit = 1; for (const p of S.products || []) if (/灯架/.test(p.name || '') && p.stockOnly == null) p.stockOnly = true; } S.view.hideSeries = S.view.hideSeries || []; S.view.hideCat = S.view.hideCat || []; S.view.catOrder = S.view.catOrder || [...CATS4, '']; S.view.order = (S.view.order || []).filter(t => GSHORT[t]); for (const [t] of GROUPS) if (!S.view.order.includes(t)) { const i = t === 'whole' ? S.view.order.indexOf('sale') : -1; if (i >= 0) S.view.order.splice(i + 1, 0, t); else S.view.order.push(t); } S.view.fold = S.view.fold || {}; return S.view; }
 function gridCols() {
-  const hidden = ui.show === 'hidden', v = viewState();
-  return v.order.map(t => ({ t, l: GROUPS.find(g => g[0] === t)[1], fold: !!v.fold[t], chs: S.channels.filter(c => c.type === t && (c.active !== false) !== hidden) }));
+  const v = viewState();
+  return v.order.map(t => { const all = S.channels.filter(c => c.type === t), vis = all.filter(c => c.active !== false); return { t, l: GROUPS.find(g => g[0] === t)[1], fold: !!v.fold[t], chs: ui.edit ? all : vis, vis }; });
 }
 function moveGroup(t, target, after) {
   const v = viewState(); if (t === target) return;
@@ -303,89 +310,109 @@ function histTotal(id) {   // 对账记录最下面的合计：累计卖出件�
     + `<tr class="htot"><td colspan="5">在店 = 累计发出 <b>${out}</b> − 卖出 <b>${S.products.reduce((a, p) => a + (m[p.id].csold[id] || 0), 0)}</b>${back ? ` − 退回 <b>${back}</b>` : ''}${plus ? ` + 盘点多出 <b>${plus}</b>` : ''}${loss ? ` − 损耗 / 差异 <b>${loss}</b>` : ''} = <b>${ins}</b>${S.products.some(p => (m[p.id].ch[id] || 0) < 0) ? '　<span class="neg">有产品是负数：卖出比登记的发货多，发货可能漏登</span>' : ''}</td></tr>`;
 }
 function vStock() {
-  const m = compute(), groupsCh = gridCols().filter(g => g.chs.length), hidden = ui.show === 'hidden';
+  const m = compute(), ed = !!ui.edit, groupsCh = gridCols().filter(g => ed || g.chs.length);
   const cols = [];
   for (const g of groupsCh) {
     if (g.fold) { cols.push({ k: 'sum', g }); continue; }
-    for (const c of g.chs) { cols.push({ k: 'ch:' + c.id, c, g }); if (c.type === 'drop') cols.push({ k: 'rt:' + c.id, c, g, sub: '退回' }); }
-    if (g.t === 'sale' && !hidden) cols.push({ k: 'ret', g, sub: '退货' });
+    for (const c of g.chs) { const off = c.active === false; cols.push({ k: 'ch:' + c.id, c, g, off }); if (c.type === 'drop') cols.push({ k: 'rt:' + c.id, c, g, sub: '退回', off }); }
+    if (g.t === 'sale') cols.push({ k: 'ret', g, sub: '退货' });
+    if (ed && (ui.addch === g.t || !g.chs.length)) cols.push({ k: 'add', g });
   }
   const vs = viewState(), hs = new Set(vs.hideSeries), hc = new Set(vs.hideCat), catOf = p => p.cat || '';
   const isHid = p => p.active === false || hs.has(p.series) || hc.has(catOf(p));
-  const list = S.products.filter(p => (hidden ? isHid(p) : !isHid(p)) && (!ui.cat || p.cat === ui.cat) && match(p, ui.q) && !(ui.show === 'stock' && m[p.id].wh === 0 && m[p.id].out === 0));
+  const list = S.products.filter(p => (ed || !isHid(p)) && (!ui.cat || p.cat === ui.cat) && match(p, ui.q) && !(ui.show === 'stock' && m[p.id].wh === 0 && m[p.id].out === 0));
   let wh = 0, out = 0, val = 0, costed = 0;
   for (const p of S.products) { if (p.active === false) continue; const r = m[p.id]; wh += r.wh; out += r.out; if (p.cost != null) { val += (r.wh + r.out) * p.cost; costed++; } }
   const nHid = S.products.filter(p => p.active === false && !hs.has(p.series) && !hc.has(catOf(p))).length + [...hs].filter(x => S.products.some(p => p.series === x && !hc.has(catOf(p)))).length + hc.size + S.channels.filter(c => c.active === false).length;
   const catsAll = [...vs.catOrder.filter(c => S.products.some(p => catOf(p) === c)), ...new Set(S.products.map(catOf).filter(c => !vs.catOrder.includes(c)))];
-  const cats = catsAll.filter(c => list.some(p => catOf(p) === c));
-  const sumCells = ps => `<td class="n c2">${ps.reduce((a, p) => a + m[p.id].wh, 0)}</td><td class="n cumin">${ps.reduce((a, p) => a + m[p.id].in, 0) || ''}</td><td class="n cumin cumsold">${ps.reduce((a, p) => a + m[p.id].sold, 0) || ''}</td>${cols.map(c => {
-      const cs = c.g.t === 'consign', sum = f => ps.reduce((a, p) => a + (f(m[p.id]) || 0), 0), gl = c === cols.find(x => x.g === c.g) ? 'gl' : '';
-      if (c.k === 'sum') return `<td class="n gl ${cs ? 'cs' : ''}">${sum(r => c.g.chs.reduce((a, x) => a + ((cs ? r.ch : r.cum)[x.id] || 0), 0)) || ''}${cs ? soldTag(sum(r => c.g.chs.reduce((a, x) => a + (r.csold[x.id] || 0), 0))) : ''}</td>`;
-      const v = sum(r => cellVal(r, c.k));
-      return `<td class="n ${cs ? 'cs' : ''} ${c.sub ? 'rt' : ''} ${gl}">${v || ''}${c.c && c.c.type === 'consign' && !c.sub ? soldTag(sum(r => r.csold[c.c.id])) : ''}</td>`;
-    }).join('')}`;
-  const ncol = cols.length + 4;
+  const cats = catsAll.filter(c => list.some(p => catOf(p) === c)), visCats = cats.filter(c => !hc.has(c));
+  const first = c => c === cols.find(x => x.g === c.g) ? 'gl' : '';
   const soldTag = n => n ? `<small class="sold" title="这家店累计卖出 ${n} 件">卖${n}</small>` : '';
+  const sumCells = ps0 => { const ps = ps0.filter(p => !p.stockOnly); return `<td class="n c2">${ps0.reduce((a, p) => a + m[p.id].wh, 0)}</td><td class="n cumin">${ps0.reduce((a, p) => a + m[p.id].in, 0) || ''}</td><td class="n cumin cumsold">${ps.reduce((a, p) => a + m[p.id].sold, 0) || ''}</td>${cols.map(c => {
+      if (c.k === 'add') return '<td class="addc"></td>';
+      const cs = c.g.t === 'consign', sum = f => ps.reduce((a, p) => a + (f(m[p.id]) || 0), 0);
+      if (c.k === 'sum') return `<td class="n gl ${cs ? 'cs' : ''}">${sum(r => c.g.vis.reduce((a, x) => a + ((cs ? r.ch : r.cum)[x.id] || 0), 0)) || ''}${cs ? soldTag(sum(r => c.g.vis.reduce((a, x) => a + (r.csold[x.id] || 0), 0))) : ''}</td>`;
+      const v = sum(r => cellVal(r, c.k));
+      return `<td class="n ${cs ? 'cs' : ''} ${c.sub ? 'rt' : ''} ${first(c)} ${c.off ? 'off' : ''}">${v || ''}${c.c && c.c.type === 'consign' && !c.sub ? soldTag(sum(r => r.csold[c.c.id])) : ''}</td>`;
+    }).join('')}`; };
+  const ncol = cols.length + 4;
   const cell = (p, r, k, cls = '', sub = '') => {
     const v = cellVal(r, k);
     if (ui.act === p.id + '|' + k) return `<td class="cell on ${cls}"><span class="stp"><button data-act="step" data-d="-1" tabindex="-1">－</button><input id="cellin" type="number" inputmode="numeric" data-pid="${p.id}" data-col="${k}" value="${v}"><button data-act="step" data-d="1" tabindex="-1">＋</button></span></td>`;
     return `<td class="n cell ${v < 0 ? 'neg' : ''} ${cls}" data-act="cell" data-pid="${p.id}" data-col="${k}">${v === 0 && k !== 'wh' ? '' : v}${sub}</td>`;
   };
   const colCell = (p, r, c) => {
-    if (c.k === 'sum') { const v = c.g.chs.reduce((a, x) => a + ((c.g.t === 'consign' ? r.ch : r.cum)[x.id] || 0), 0); return `<td class="n ro gl ${c.g.t === 'consign' ? 'cs' : ''}">${v || ''}${c.g.t === 'consign' ? soldTag(c.g.chs.reduce((a, x) => a + (r.csold[x.id] || 0), 0)) : ''}</td>`; }
-    return cell(p, r, c.k, (c.g.t === 'consign' ? 'cs ' : '') + (c.sub ? 'rt ' : '') + (c === cols.find(x => x.g === c.g) ? 'gl' : ''), c.c && c.c.type === 'consign' && !c.sub ? soldTag(r.csold[c.c.id] || 0) : '');
+    if (c.k === 'add') return '<td class="addc"></td>';
+    const cs = c.g.t === 'consign';
+    if (c.k === 'sum') { const v = c.g.vis.reduce((a, x) => a + ((cs ? r.ch : r.cum)[x.id] || 0), 0); return `<td class="n ro gl ${cs ? 'cs' : ''}">${v || ''}${cs ? soldTag(c.g.vis.reduce((a, x) => a + (r.csold[x.id] || 0), 0)) : ''}</td>`; }
+    const tag = c.c && c.c.type === 'consign' && !c.sub ? soldTag(r.csold[c.c.id] || 0) : '';
+    if (c.off) { const v = cellVal(r, c.k); return `<td class="n ro off ${cs ? 'cs' : ''} ${c.sub ? 'rt' : ''} ${first(c)}">${v || ''}${tag}</td>`; }
+    return cell(p, r, c.k, (cs ? 'cs ' : '') + (c.sub ? 'rt ' : '') + first(c), tag);
   };
+  const eyeBtn = (act, attr, off, what) => `<button class="x eye" data-act="${act}" ${attr} title="${off ? '恢复显示' : '隐藏' + what + '（数量保留）'}">${off ? EYE_OFF : EYE}</button>`;
   let rows = '';
   for (const cat of cats) {
-    const cps = list.filter(p => catOf(p) === cat), sers = [...groups(cps).keys()], cclosed = ui.cclosed[cat] && !ui.q, chid = hc.has(cat);
-    rows += `<tr class="catrow" data-act="cfold" data-k="${esc(cat)}"><td class="c1" title="${esc(cat || '未分类')}"><b class="tw">${cclosed ? '▸' : '▾'}</b>${esc(cat || '未分类')}<span class="sacts">${!hidden && !ui.q ? `<button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="-1" title="上移这个分类" ${cats[0] === cat ? 'disabled' : ''}>↑</button><button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="1" title="下移这个分类" ${cats[cats.length - 1] === cat ? 'disabled' : ''}>↓</button>` : ''}${hidden && !chid ? '' : `<button class="x eye" data-act="hidecat" data-k="${esc(cat)}" title="${chid ? '恢复显示这个分类' : '隐藏整个分类（数量保留，在「已隐藏」里能找回）'}">${chid ? EYE_OFF : EYE}</button>`}</span></td>${sumCells(cps)}</tr>`;
-    if (cclosed) continue;
-    for (const [series, ps] of groups(cps)) {
-      const closed = ui.closed[cat + '|' + series] && !ui.q;
-      rows += `<tr class="grp" data-act="fold" data-k="${esc(cat + '|' + series)}" ${ui.q ? '' : `draggable="true" data-drag="s:${esc(series)}" data-drop="s:${esc(series)}" data-dir="v" title="按住可以上下拖动，调整品类顺序"`}><td class="c1" title="${esc(series)}">${closed ? '＋' : '－'} ${esc(series || '未分类')}<span class="sacts">${!hidden && !ui.q ? `<button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="-1" title="上移这个品类" ${sers[0] === series ? 'disabled' : ''}>↑</button><button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="1" title="下移这个品类" ${sers[sers.length - 1] === series ? 'disabled' : ''}>↓</button>` : ''}${hidden && (!hs.has(series) || hc.has(cat)) ? '' : `<button class="x eye" data-act="hides" data-k="${esc(series)}" title="${hs.has(series) ? '恢复显示这个品类' : '隐藏整个品类（数量保留，在「已隐藏」里能找回）'}">${hs.has(series) ? EYE_OFF : EYE}</button>`}</span></td>${sumCells(ps)}</tr>`;
+    const cpsAll = list.filter(p => catOf(p) === cat), chid = hc.has(cat), cclosed = chid || (ui.cclosed[cat] && !ui.q);
+    const sers = [...groups(cpsAll).keys()], visSers = sers.filter(s => !hs.has(s));
+    const cctl = ed ? `<span class="sacts">${chid ? '' : `${ui.q ? '' : `<button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="-1" title="上移这个分类" ${visCats[0] === cat ? 'disabled' : ''}>↑</button><button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="1" title="下移这个分类" ${visCats[visCats.length - 1] === cat ? 'disabled' : ''}>↓</button>`}<button class="x add" data-act="addto" data-k="${esc('cat:' + cat)}" title="在 ${esc(cat || '未分类')} 里加一个新品类">＋品类</button>`}${eyeBtn('hidecat', `data-k="${esc(cat)}"`, chid, '整个分类')}</span>` : '';
+    rows += `<tr class="catrow ${chid ? 'off' : ''}" data-act="cfold" data-k="${esc(cat)}"><td class="c1" title="${esc(cat || '未分类')}"><b class="tw">${cclosed ? '▸' : '▾'}</b>${esc(cat || '未分类')}${cctl}</td>${sumCells(chid ? cpsAll : cpsAll.filter(p => !isHid(p)))}</tr>`;
+    if (!cclosed) for (const [series, psAll] of groups(cpsAll)) {
+      const shid = hs.has(series), closed = shid || (ui.closed[cat + '|' + series] && !ui.q);
+      const sctl = ed ? `<span class="sacts">${shid ? '' : `${ui.q ? '' : `<button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="-1" title="上移这个品类" ${visSers[0] === series ? 'disabled' : ''}>↑</button><button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="1" title="下移这个品类" ${visSers[visSers.length - 1] === series ? 'disabled' : ''}>↓</button>`}<button class="x add" data-act="addto" data-k="${esc(cat + '|' + series)}" title="在 ${esc(series)} 里加一个新颜色 / 花纹">＋颜色</button>`}${eyeBtn('hides', `data-k="${esc(series)}"`, shid, '整个品类')}</span>` : '';
+      rows += `<tr class="grp ${shid ? 'off' : ''}" data-act="fold" data-k="${esc(cat + '|' + series)}" ${ed && !ui.q && !shid ? `draggable="true" data-drag="s:${esc(series)}" data-drop="s:${esc(series)}" data-dir="v" title="按住可以上下拖动，调整品类顺序"` : ''}><td class="c1" title="${esc(series)}">${closed ? '＋' : '－'} ${esc(series || '未分类')}${sctl}</td>${sumCells(shid ? psAll : psAll.filter(p => p.active !== false))}</tr>`;
       if (closed) continue;
-      for (const p of ps) {
-        const r = m[p.id];
-        rows += `<tr data-drop="p:${p.id}" data-dir="v"><td class="c1 nm" style="${swatch(p)}" draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${hidden && (hs.has(p.series) || hc.has(catOf(p))) && p.active !== false ? '' : `<button class="x eye" data-act="hidep" data-id="${p.id}" title="${hidden ? '恢复显示' : '隐藏这个产品（数量保留）'}">${hidden ? EYE_OFF : EYE}</button>`}</td>`
-          + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>` + cols.map(c => colCell(p, r, c)).join('') + `</tr>`;
+      for (const p of psAll) {
+        const r = m[p.id], off = p.active === false;
+        rows += `<tr class="${off ? 'off' : ''}" ${ed ? `data-drop="p:${p.id}" data-dir="v"` : ''}><td class="c1 nm" style="${swatch(p)}" ${ed ? `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"` : ''}><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${ed ? eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品') : ''}</td>`
+          + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + (p.stockOnly ? `<td class="n ro cumin cumsold so" title="只记库存：卖灯记在灯罩上">—</td>` + cols.map((c, i) => i === 0 ? `<td class="so-note" colspan="${cols.length}">只记库存 · 卖灯记在灯罩上，盘点时直接改本仓</td>` : '').join('') : `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>` + cols.map(c => colCell(p, r, c)).join('')) + `</tr>`;
         if (ui.open[p.id]) {
           const at = Object.entries(r.ch).filter(e => e[1]).map(([k, v]) => `${esc(C(k)?.name || k)} ${v}`).join('　') || '无';
           const f = (k, l, w, type = 'text') => `<label>${l}<input type="${type}" ${type === 'number' ? 'step="0.01" min="0"' : ''} style="width:${w}px" data-pid="${p.id}" data-f="${k}" value="${esc(p[k] ?? '')}"></label>`;
-          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label><button class="sm" data-act="hidep" data-id="${p.id}">${hidden ? '恢复显示' : '隐藏'}</button></div>
+          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label><label class="chk" title="比如灯架：只看本仓和进货，不算卖出、不在渠道格里记"><input type="checkbox" data-pid="${p.id}" data-f="stockOnly" ${p.stockOnly ? 'checked' : ''}> 只记库存</label><button class="sm" data-act="hidep" data-id="${p.id}">${p.active === false ? '恢复显示' : '隐藏'}</button></div>
             ${ui.gen === p.id ? (() => { const k = skuParts(p.sku) || {}; const opt = (list, cur) => list.map(x => `<option value="${x[0]}" ${x[0] === cur ? 'selected' : ''}>${x[0]} · ${x[1]}</option>`).join('');
               return `<div class="gen" data-pid="${p.id}"><span>款号 = FF + 系列 + 品类 + 颜色 + 序号</span><select id="gser"><option value="">系列</option>${opt(SKU_SER, k.ser)}</select><select id="gcat"><option value="">品类</option>${opt(SKU_CAT, k.cat)}</select><select id="gcol"><option value="">颜色</option>${opt(SKU_COL, k.col)}</select><input id="gnum" type="number" min="1" max="99" placeholder="序号" value="${k.num ? Number(k.num) : ''}" style="width:64px"><b id="gout"></b><i id="gsw"></i><button class="sm" data-act="genok" data-id="${p.id}">用这个款号</button><span class="hint" id="ghint"></span></div>`; })() : ''}
             <div class="cp"><span>各渠道单价</span>${S.channels.filter(c => c.active !== false && c.type !== 'gift' && ((r.cum[c.id] || 0) > 0 || (r.ch[c.id] || 0) !== 0)).map(c => { const o = S.cprice && S.cprice[c.id] && S.cprice[c.id][p.id], d = p.price == null ? '' : Math.round(p.price * rateOf(c) * 100) / 100; const cr = S.crate && S.crate[c.id] && S.crate[c.id][p.id]; return `<label>${esc(c.name)}<input data-cp="${c.id}" data-pid="${p.id}" value="${o != null ? o : cr != null ? Math.round(cr * 100) + '%' : ''}" placeholder="${d}"></label>`; }).join('')}<span class="hint">只列出这个产品进过的店。留空 = 零售价 × 这家店的结算比例（直营就是零售价）；也可以填一口价（如 395）或单独的比例（如 40%）</span></div>
             <div>${p.en ? esc(p.en) + '　' : ''}现在在寄售店：${at}${r.adj ? '　盘点调整 ' + r.adj : ''}${p.note ? '<br>待确认：' + esc(p.note) : ''}</div></td></tr>`;
         }
       }
-      if (!hidden && !ui.q) {
-        const hid = S.products.filter(p => p.series === series && catOf(p) === cat && p.active === false);
-        rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow">${hid.length ? `<span class="hint">加回：</span>${hid.map(p => `<button class="chip" data-act="hidep" data-id="${p.id}" style="${swatch(p)}" title="点一下恢复显示">＋ ${esc(p.name)}</button>`).join('')}` : ''}<input data-add="product" data-series="${esc(series)}" data-cat="${esc(cat)}" placeholder="＋ 新颜色 / 花纹，输入名字回车"></div></td></tr>`;
-      }
+      if (ed && !ui.q && ui.addto === cat + '|' + series) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="product" data-series="${esc(series)}" data-cat="${esc(cat)}" placeholder="${esc(series)} 的新颜色 / 花纹，输入名字回车" autofocus><button class="x mv" data-act="addto" data-k="" title="收起（Esc）">×</button></div></td></tr>`;
     }
-    if (!hidden && !ui.q) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="series" data-cat="${esc(cat)}" placeholder="＋ ${esc(cat || '未分类')} 里的新品类，输入名字回车"></div></td></tr>`;
+    if (ed && !ui.q && !chid && ui.addto === 'cat:' + cat) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="series" data-cat="${esc(cat)}" placeholder="${esc(cat || '未分类')} 里的新品类，输入名字回车" autofocus><button class="x mv" data-act="addto" data-k="" title="收起（Esc）">×</button></div></td></tr>`;
   }
-  const h1 = `<th class="c1" rowspan="2">产品</th><th class="n c2" rowspan="2">本仓</th><th class="n" rowspan="2" title="这个产品累计进了多少货">累计<br>进货</th><th class="n" rowspan="2" title="各渠道累计卖出：直营 + 代发 + 寄售店已结算的">累计<br>卖出</th>` + groupsCh.map((g, gi) => `<th class="gh ${g.t}" colspan="${cols.filter(c => c.g === g).length}" draggable="true" data-drag="g:${g.t}" data-drop="g:${g.t}" title="按住可以整组左右拖动，或点 ‹ › 移动"><button class="fold" data-act="gfold" data-id="${g.t}" title="${g.fold ? '展开' : '收起'}">${g.fold ? '＋' : '－'}</button> ${g.fold ? GSHORT[g.t] : g.l}<span class="gmv"><button class="x mv" data-act="gmove" data-id="${g.t}" data-d="-1" title="整组往左移" ${gi === 0 ? 'disabled' : ''}>‹</button><button class="x mv" data-act="gmove" data-id="${g.t}" data-d="1" title="整组往右移" ${gi === groupsCh.length - 1 ? 'disabled' : ''}>›</button></span></th>`).join('');
-  const h2 = cols.map(c => c.k === 'sum' ? `<th class="n r2 sub gl">${c.g.t === 'consign' ? '在店' : '合计'}</th>` : c.sub ? `<th class="n r2 sub" title="${c.c ? esc(c.c.name) + ' 退回给我们的数量' : '直营渠道的客人退货'}">${c.sub}</th>`
-    : `<th class="n r2 ${c.c.type} ${c === cols.find(x => x.g === c.g) ? 'gl' : ''}" draggable="true" data-drag="${c.c.id}" data-drop="${c.c.id}" title="按住可以左右拖动排序"><span>${esc(c.c.name)}</span><button class="x eye" data-act="hidec" data-id="${c.c.id}" title="${hidden ? '恢复显示' : '隐藏这个渠道（数量保留）'}">${hidden ? EYE_OFF : EYE}</button></th>`).join('');
-  return `<div class="tools">
+  const h1 = `<th class="c1" rowspan="2">产品</th><th class="n c2" rowspan="2" data-col="wh" title="现在仓库里的数量">本仓</th><th class="n cx" rowspan="2" data-col="in" title="累计进货">进货</th><th class="n cx" rowspan="2" data-col="sold" title="累计卖出：直营 + 代发 + 寄售店已结算的">卖出</th>` + groupsCh.map((g, gi) => {
+    const fold = `<button class="fold" data-act="gfold" data-id="${g.t}" title="${g.fold ? '展开这一组' : '收起成一列'}">${g.fold ? '＋' : '－'}</button>`;
+    const ctl = ed ? `<span class="gctl">${!g.chs.length ? '' : `<button class="x mv" data-act="gmove" data-id="${g.t}" data-d="-1" title="整组往左移" ${gi === 0 ? 'disabled' : ''}>‹</button><button class="x mv" data-act="gmove" data-id="${g.t}" data-d="1" title="整组往右移" ${gi === groupsCh.length - 1 ? 'disabled' : ''}>›</button>`}${g.fold ? '' : `<button class="x mv add1 ${ui.addch === g.t ? 'on' : ''}" data-act="addch" data-id="${g.t}" title="在「${GSHORT[g.t]}」里加一个新渠道">＋</button>`}${g.fold || !g.chs.length ? '' : fold}</span>` : g.fold ? '' : `<span class="gctl">${fold}</span>`;
+    return `<th class="gh ${g.t} ${g.fold ? 'folded' : ''}" colspan="${cols.filter(c => c.g === g).length}" ${ed ? `draggable="true" data-drag="g:${g.t}" data-drop="g:${g.t}"` : ''} title="${esc(g.l)}${ed ? '　按住可以整组左右拖动' : ''}">${g.fold ? fold : ''}<span class="gn">${GSHORT[g.t]}</span>${ctl}</th>`;
+  }).join('');
+  const h2 = cols.map(c => {
+    if (c.k === 'add') return ui.addch === c.g.t ? `<th class="r2 addc on"><input data-add="channel" data-type="${c.g.t}" placeholder="新${GSHORT[c.g.t]}渠道，回车" autofocus></th>` : `<th class="r2 addc solo"></th>`;
+    if (c.k === 'sum') return `<th class="n r2 sub gl">${c.g.t === 'consign' ? '在店' : '合计'}</th>`;
+    if (c.sub) return `<th class="n r2 sub ${c.off ? 'off' : ''}" data-col="${c.k}" title="${c.c ? esc(c.c.name) + ' 退回给我们的数量' : '直营渠道的客人退货'}"><span class="cn">${c.sub}</span></th>`;
+    const tip = `${esc(c.c.name)}（${CH_TYPES[c.c.type]}）`;
+    if (!ed) return `<th class="n r2 ${c.c.type} ${first(c)}" data-col="ch:${c.c.id}" title="${tip}"><span class="cn">${esc(chShort(c.c))}</span></th>`;
+    const nm = ui.rn === c.c.id ? `<input class="rn" data-short="${c.c.id}" value="${esc(chShort(c.c))}" placeholder="${esc(autoShort(c.c.name))}" title="表头简称，留空 = 自动">` : `<span class="cn nmc" data-act="rnch" data-id="${c.c.id}" title="点一下改表头简称　全名：${esc(c.c.name)}">${esc(chShort(c.c))}</span>`;
+    return `<th class="n r2 ${c.c.type} ${first(c)} ${c.off ? 'off' : ''}" draggable="true" data-drag="${c.c.id}" data-drop="${c.c.id}" data-col="ch:${c.c.id}" title="${tip}　按住可以左右拖动排序">${nm}<span class="ctl">${eyeBtn('hidec', `data-id="${c.c.id}"`, c.off, '这个渠道')}</span></th>`;
+  }).join('');
+  const HELP = '点任意一格直接改数字或按 ＋ －，自动保存。回车 = 存好并跳到下一行，Tab = 右边一格，↑ ↓ 上下移，Esc 取消。\n鼠标停在格子上，最下面一行显示这一格的明细，点「看流水」看这一格的全部记录。\n点分类、品类的名字可以收起；渠道组右边的 － 收起成一列。\n点「整理」：隐藏的东西会浅色出现在原来的位置，点眼睛隐藏 / 恢复；＋ 点在哪里就加在哪里（新颜色、新品类、新渠道）；点表头名字改简称；按住拖动排序。\n寄售店的格子是现在还在店里的数量，旁边的小字是累计卖出。';
+  return `<div class="tools st">
     <input type="search" id="q" placeholder="搜索名称 / 款号 / 条码" value="${esc(ui.q)}">
-    <button data-act="vis" title="按 分类 → 品类 → 产品 勾选要显示的">显示设置</button>
-    <div class="seg">${[['all', '全部'], ['stock', '只看有库存'], ['hidden', `已隐藏 ${nHid || ''}`]].map(([k, l]) => `<button data-act="show" data-v="${k}" class="${ui.show === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="seg">${[['', '全部分类'], ...CATS4.map(c => [c, c])].map(([k, l]) => `<button data-act="cat" data-v="${k}" class="${ui.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <span class="addch"><input data-add="channel" placeholder="＋ 新渠道，输入名字回车"><select id="newch">${Object.entries(CH_TYPES).reverse().map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></span>
-    <span class="tot">本仓 <b>${wh}</b>　寄售在店 <b>${out}</b>　累计进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　累计卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b>${costed ? `　库存金额 <b>${money(val)}</b>` : ''}</span></div>
-  <div class="wrap grid"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">${hidden ? '没有隐藏的产品' : '没有符合的产品'}</td></tr>`}</tbody></table></div>
-  <p class="hint">点任意一格，按 ＋ － 或直接改数字，自动保存。渠道组：左上角 － 收起成一列，‹ › 整组左右移；单个渠道按住拖动换位置，小眼睛隐藏。分类、品类：↑ ↓ 上下移，小眼睛隐藏整个分类 / 品类，点名字收起；也可以点「显示设置」一次勾选。隐藏的都在「已隐藏」里，数量都保留。寄售店的格子是现在还在店里的数量。</p>`;
+    <div class="seg">${[['', '全部'], ...CATS4.map(c => [c, c])].map(([k, l]) => `<button data-act="cat" data-v="${k}" class="${ui.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="seg">${[['all', '全部'], ['stock', '有库存']].map(([k, l]) => `<button data-act="show" data-v="${k}" class="${(ui.show === 'stock' ? 'stock' : 'all') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${ed ? `<button class="primary" data-act="edit">完成整理</button><span class="edhint">浅色 = 已隐藏，点眼睛恢复；点表头名字改简称</span><button data-act="vis" title="按 分类 → 品类 → 产品 一次勾选">批量勾选</button>`
+      : `<button data-act="edit" title="隐藏 / 恢复、加新颜色 / 品类 / 渠道、排序、改表头简称">整理${nHid ? `<span class="badge">${nHid} 项隐藏</span>` : ''}</button>`}
+    <button class="help" title="${esc(HELP)}">?</button>
+    <span class="tot">本仓 <b>${wh}</b>　在店 <b>${out}</b>　进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b>${costed ? `　库存金额 <b>${money(val)}</b>` : ''}</span></div>
+  <div class="wrap grid ${ed ? 'editing' : ''}"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">没有符合的产品</td></tr>`}</tbody></table></div>
+  <div id="sbar" class="sbar"><span class="hint">鼠标停在格子上，这里显示明细和最近记录。回车存好并跳到下一行，Tab 跳到右边。</span></div>`;
 }
 
 /* ---------- 流水 ---------- */
 function vLedger() {
-  let list = S.tx.filter(t => (ui.lh || !t.hist) && (!ui.lt || t.type === ui.lt) && (!ui.lc || t.ch === ui.lc) && (!ui.lq || match(P(t.pid) || {}, ui.lq)));
+  let list = S.tx.filter(t => (ui.lh || !t.hist) && (!ui.lp || t.pid === ui.lp) && (!ui.lt || t.type === ui.lt) && (!ui.lc || t.ch === ui.lc) && (!ui.lq || match(P(t.pid) || {}, ui.lq)));
   list = list.slice().reverse();
   const n = list.length; list = list.slice(0, ui.lmax);
   const rows = list.map(t => `<tr><td>${esc(t.date)}</td><td>${esc(TYPES[t.type]?.l || t.type)}</td><td>${esc(pname(P(t.pid)))}</td><td class="sku">${esc(P(t.pid)?.sku)}</td><td>${esc(t.ch ? C(t.ch)?.name || t.ch : '')}</td>${num(t.qty)}<td>${esc(t.by)}</td><td>${esc(t.note)}</td><td><button class="sm" data-act="del" data-id="${t.id}">删除</button></td></tr>`).join('');
-  return `<div class="tools"><input type="search" id="lq" placeholder="搜索产品 / 款号 / 条码" value="${esc(ui.lq)}">
+  return `<div class="tools">${ui.lp && P(ui.lp) ? `<button class="chip on" data-act="lpclear" title="点一下看全部产品">只看：${esc(pname(P(ui.lp)))}　×</button>` : ''}<input type="search" id="lq" placeholder="搜索产品 / 款号 / 条码" value="${esc(ui.lq)}">
     <select id="lt"><option value="">全部类型</option>${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${ui.lt === k ? 'selected' : ''}>${v.l}</option>`).join('')}</select>
     <select id="lc"><option value="">全部渠道</option>${S.channels.map(c => `<option value="${c.id}" ${ui.lc === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
     <label><input type="checkbox" id="lh" ${ui.lh ? 'checked' : ''}>显示历史导入</label><span class="hint">${n} 条</span></div>
@@ -720,6 +747,254 @@ function vDrop(m, shopBar) {
   ${hrows ? `<h3 class="sub">${esc(ch.name)} 的对账记录（点开看明细）</h3><div class="wrap hist"><table><tbody>${hrows}</tbody></table></div>` : ''}`;
 }
 
+/* ---------- 出货单：选店 → 填数量 → 出库并打印（A4） ----------
+   出库后每一行记一条流水（寄售 = 寄出，订货 / 直营 / 代发 = 销售，赠送 = 赠送），流水上带 ship = 出货单 id，可整单撤销。
+   出货单本身存在 S.ships：打印用的品名、款号、条码、零售价、收发货信息都在出库时存一份，以后重印内容不变。 */
+const SHIP_TX = { consign: 'c_out', whole: 'sale', sale: 'sale', drop: 'sale', gift: 'gift' };
+const SHIP_ORDER = ['consign', 'whole', 'sale', 'drop', 'gift'];
+const SHIP_HINT = { consign: '寄售：记为「寄出」，货在店里、卖出前仍属于福图。', whole: '订货：对方直接买货，记为「销售」。', sale: '直营：记为「销售」。', drop: '代发：记为「销售」。', gift: '赠送：记为「赠送」。' };
+const SHIP_FROM0 = { brand: '福图FORPHOR', company: '上海今天每天艺术设计有限公司', addr: '上海市徐汇区岳阳路 197 号华仁大厦 10B', mail: 'hello@forphor.com', by: 'Burke' };
+const SLOGAN = ['针织福意向往', 'knitted objects for living and wishing'];
+const shipFrom = () => Object.assign({}, SHIP_FROM0, S.shipFrom || {});
+const ships = () => (S.ships = S.ships || []);
+const SDKEY = 'forphor-erp-ship-draft';
+const SHIP_VIA = ['闪送', '邮寄', '自送', '自提'];   // 寄送方式只有这四种；快递单号只在「邮寄」时填
+const normVia = v => { v = String(v || '').trim(); if (SHIP_VIA.includes(v)) return v; if (/闪送/.test(v)) return '闪送'; if (/自提/.test(v)) return '自提'; if (/自送|送货|上门/.test(v)) return '自送'; if (/顺丰|京东|EMS|邮政|中通|圆通|韵达|申通|极兔|德邦|快递|邮寄/i.test(v)) return '邮寄'; return ''; };
+const newDraft = () => ({ ch: '', date: today(), via: '邮寄', track: '', by: shipFrom().by, lines: {}, find: '', no: '' });
+ui.sh = (() => {
+  try { const d = JSON.parse(localStorage.getItem(SDKEY)); if (d && d.lines) { const has = Object.values(d.lines).some(l => l.q > 0); return Object.assign(newDraft(), d, has ? {} : { date: today(), no: '' }); } } catch (e) {}
+  return newDraft();
+})();
+ui.sh.via = normVia(ui.sh.via) || '邮寄';
+const saveDraft = () => { try { localStorage.setItem(SDKEY, JSON.stringify(ui.sh)); } catch (e) {} };
+const printName = p => String(p.series || '').replace(/（[^）]*）|\([^)]*\)/g, '').trim() + ' · ' + p.name;
+const fmt0 = v => v == null || v === '' ? '' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+function shipNo(date) {
+  const k = 'FP' + String(date || today()).slice(2).replace(/-/g, '');
+  const n = ships().map(s => s.no).filter(x => x && x.startsWith(k + '-')).map(x => parseInt(x.slice(k.length + 1), 10) || 0);
+  return k + '-' + String((n.length ? Math.max(...n) : 0) + 1).padStart(2, '0');
+}
+function shipFromDraft() {
+  const d = ui.sh, c = C(d.ch), to = (c && c.ship) || {};
+  const lines = S.products.filter(p => d.lines[p.id] && d.lines[p.id].q > 0).map(p => ({ pid: p.id, name: printName(p), sku: p.sku || '', barcode: p.barcode || '', price: p.price ?? null, qty: d.lines[p.id].q, sample: d.lines[p.id].s || 0, color: colorOf(p) || '' }));
+  return { no: d.no || shipNo(d.date), date: d.date || today(), ch: d.ch, chName: c ? c.name : '', type: c ? c.type : '', via: d.via, track: d.via === '邮寄' ? d.track : '', by: d.by,
+    to: { org: to.org || (c ? c.name : ''), person: to.person || '', phone: to.phone || '', addr: to.addr || '' }, from: shipFrom(), lines };
+}
+
+/* A4 版式：每页固定高度，行高固定，按行数分页。第一页带表头信息；最后一页带合计和签收栏 */
+const SH_ROWS = { one: 17, first: 22, mid: 28, last: 23, keep: 3 };   // 每页最多几行；最后一页至少留 3 行和合计、签收栏在一起
+function shipSplit(n) {
+  if (n <= SH_ROWS.one) return [n];
+  const out = []; let left = n, first = true;
+  while (left > 0) {
+    const capLast = first ? SH_ROWS.one : SH_ROWS.last, cap = first ? SH_ROWS.first : SH_ROWS.mid;
+    if (left <= capLast) { out.push(left); break; }
+    const take = Math.min(cap, left - SH_ROWS.keep); out.push(take); left -= take; first = false;
+  }
+  return out;
+}
+function shipHTML(s) {
+  const f = s.from || shipFrom(), t = s.to || {}, n = s.lines.length, split = shipSplit(n), N = split.length;
+  const pcs = s.lines.reduce((a, l) => a + l.qty, 0), tot = s.lines.reduce((a, l) => a + (l.price != null ? l.price * l.qty : 0), 0);
+  const note = s.type === 'consign' ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : '收货请当面核对数量，如有差异请尽快联系我们。';
+  const person = [t.person, t.phone].filter(Boolean).map(esc).join('　');
+  const head = `<div class="pp-hd"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"><small>${SLOGAN[0]}<em>${SLOGAN[1]}</em></small></div><div class="pp-t"><b>出货单</b><span>Packing List</span></div></div><div class="pp-rule"></div>
+    <div class="pp-meta"><div class="no"><span class="lab">单号</span><b>${esc(s.no)}</b></div><div><span class="lab">发货日期</span><b>${esc(s.date)}</b></div><div><span class="lab">出货类型</span><b>${esc(CH_TYPES[s.type] || '—')}</b></div><div><span class="lab">寄送方式 / 单号</span><b>${esc([s.via, s.track].filter(Boolean).join(' ') || '—')}</b></div></div>
+    <div class="pp-party"><div><div class="v">发货</div><div class="c"><b>${esc(f.brand)}</b><span class="ln">${esc(f.company)}</span><i class="ad">${esc(f.addr)}</i><i class="ln">${esc(f.mail)}</i></div></div><div><div class="v">收货</div><div class="c"><b>${esc(t.org || '—')}</b>${person ? `<span class="ln">${person}</span>` : ''}<i class="ad">${esc(t.addr)}</i></div></div></div>`;
+  const cont = `<div class="pp-hd sm"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"></div><div class="pp-t"><b>出货单</b><span>${esc(s.no)}　续</span></div></div><div class="pp-rule"></div>`;
+  const row = (l, i) => `<tr><td class="i">${i}</td><td class="nm"><span class="sw" style="${l.color ? 'background:' + l.color : ''}"></span>${esc(l.name)}</td><td class="code">${esc(l.sku || '—')}</td><td class="bc">${esc(l.barcode)}</td><td class="r">${fmt0(l.price)}</td><td class="q">${l.qty}</td><td class="nt">${l.sample ? '含样品 ' + l.sample : ''}</td></tr>`;
+  const cols = '<colgroup><col style="width:8mm"><col><col style="width:30mm"><col style="width:35mm"><col style="width:18mm"><col style="width:13mm"><col style="width:22mm"></colgroup>';
+  const th = '<thead><tr><th class="i">序</th><th>品名</th><th>款号</th><th>条码</th><th class="r">零售价</th><th class="r">数量</th><th>备注</th></tr></thead>';
+  const tf = `<tfoot><tr><td></td><td>合计</td><td colspan="2">${n}<span class="s">款</span>${pcs}<span class="s">件</span></td><td class="r" colspan="2">¥ ${fmt0(tot)}</td><td class="nt">零售总额</td></tr></tfoot>`;
+  const foot = `<div class="pp-foot"><p class="pp-note">${note}</p><div class="pp-sign"><div><span class="lab">发货人</span><b>${esc(s.by)}</b></div><div><span class="lab">收货人签字</span></div><div><span class="lab">签收日期</span></div></div></div>`;
+  let i0 = 0, html = '';
+  split.forEach((k, pi) => {
+    const last = pi === N - 1;
+    const rows = s.lines.slice(i0, i0 + k).map((l, j) => row(l, i0 + j + 1)).join('') || '<tr class="none"><td></td><td colspan="6">还没有填出货数量</td></tr>';
+    i0 += k;
+    html += `<div class="pp">${pi ? cont : head}<table class="pp-tb">${cols}${th}<tbody>${rows}</tbody>${last ? tf : ''}</table>${last ? foot : ''}<div class="pp-colo"><span>${esc(f.brand)}　forphor.com</span><span>${esc(s.no)}　第 ${pi + 1} / ${N} 页</span></div></div>`;
+  });
+  return html;
+}
+let shipPrinting = false;
+function printShip(s) {
+  let el = $('#print'); if (!el) { el = document.createElement('div'); el.id = 'print'; document.body.appendChild(el); }
+  el.innerHTML = shipHTML(s); document.body.classList.add('pship');
+  const t0 = document.title, name = `${s.date}-出货单-${s.chName || ''}-${s.no}`;
+  const imgs = [...el.querySelectorAll('img')];
+  Promise.all(imgs.map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; }))).then(() => { shipPrinting = true; document.title = name; window.print(); document.title = t0; shipPrinting = false; });
+}
+/* 在出货页直接按 ⌘P：印当前这张草稿（不出库）；其他页面照常打印 */
+window.addEventListener('beforeprint', () => {
+  if (shipPrinting) return;
+  if (view !== 'ship') { document.body.classList.remove('pship'); return; }
+  let el = $('#print'); if (!el) { el = document.createElement('div'); el.id = 'print'; document.body.appendChild(el); }
+  el.innerHTML = shipHTML(shipFromDraft()); document.body.classList.add('pship');
+});
+window.addEventListener('afterprint', () => document.body.classList.remove('pship'));
+const SH_CSV = ['出货单号', '日期', '店铺', '类型', '产品编号', '款号', '品名', '条码', '零售价', '数量', '其中样品', '寄送方式', '快递单号', '发货人'];
+function shipCSV(s) {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  return '﻿' + [SH_CSV.join(',')].concat(s.lines.map(l => [s.no, s.date, s.chName, CH_TYPES[s.type] || '', l.pid, l.sku, l.name, l.barcode, l.price ?? '', l.qty, l.sample || '', s.via, s.track, s.by].map(q).join(','))).join('\r\n') + '\r\n';
+}
+
+/* 出货页 */
+function shipSum() {
+  const s = shipFromDraft(), pcs = s.lines.reduce((a, l) => a + l.qty, 0);
+  return s.lines.length ? `已选 <b>${s.lines.length}</b> 款 <b>${pcs}</b> 件　·　单号 ${esc(s.no)}` : '还没有填出货数量';
+}
+function shipRefresh() {
+  const el = $('#shprev'); if (el) el.innerHTML = shipHTML(shipFromDraft());
+  const s = $('#shsum'); if (s) s.innerHTML = shipSum();
+  saveDraft();
+}
+function vShip() {
+  const d = ui.sh, c = C(d.ch), m = compute(), to = (c && c.ship) || {};
+  const chs = SHIP_ORDER.flatMap(t => S.channels.filter(x => x.type === t && x.active !== false));
+  const chips = chs.map(x => `<button class="chip ${x.id === d.ch ? 'on' : ''}" data-act="shch" data-id="${x.id}">${esc(x.name)}<small>${CH_TYPES[x.type]}</small></button>`).join('');
+  const toF = (k, l, cls = '') => `<label class="${cls}">${l}<input data-shto="${k}" value="${esc(to[k] || '')}" ${k === 'org' && c ? `placeholder="${esc(c.name)}"` : ''} ${c ? '' : 'disabled'}></label>`;
+  const vs = viewState(), hs = new Set(vs.hideSeries), hc = new Set(vs.hideCat), q = String(d.find || '').trim();
+  const picked = p => d.lines[p.id] && d.lines[p.id].q > 0;
+  const list = S.products.filter(p => picked(p) || (p.active !== false && (q ? match(p, q) : !hs.has(p.series) && !hc.has(p.cat || ''))));
+  const cats = [...viewState().catOrder.filter(x => list.some(p => (p.cat || '') === x)), ...new Set(list.map(p => p.cat || '').filter(x => !viewState().catOrder.includes(x)))];
+  let rows = '';
+  for (const cat of cats) {
+    rows += `<tr class="cat"><td colspan="5">${esc(cat || '未分类')}</td></tr>`;
+    for (const [series, ps] of groups(list.filter(p => (p.cat || '') === cat))) {
+      rows += `<tr class="grp"><td colspan="5">${esc(series || '未分类')}</td></tr>`;
+      for (const p of ps) {
+        const L = d.lines[p.id] || {}, wh = m[p.id].wh;
+        rows += `<tr class="${picked(p) ? 'on' : ''}" data-row="${p.id}"><td class="nm" style="${swatch(p)}">${esc(p.name)}</td><td class="sku">${esc(p.sku)}</td><td class="n ${wh <= 0 ? 'zero' : ''}">${wh}</td>
+          <td class="ed"><span class="stp2"><button data-act="shstep" data-spid="${p.id}" data-d="-1" tabindex="-1">－</button><input class="shq" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.q || ''}"><button data-act="shstep" data-spid="${p.id}" data-d="1" tabindex="-1">＋</button></span></td>
+          <td class="ed"><input class="shs" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.s || ''}" placeholder=""></td></tr>`;
+      }
+    }
+  }
+  const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr><td><b>${esc(s.no)}</b></td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
+    <td><button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shcsv" data-id="${s.id}">CSV</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
+  return `<p class="note">① 选店铺　② 填出货数量　③ 点「出库并打印」：库存自动扣减，同时出一张 A4 出货单，可以直接打印，或在打印窗口里选「存储为 PDF」。发错了在最下面的出货记录里撤销整单。</p>
+  <div class="ship"><div class="shl">
+    <div class="shsec"><h3>店铺</h3><div class="chipset">${chips}</div><p class="hint">${c ? SHIP_HINT[c.type] || '' : '选一家店，收货信息会自动带出来。'}</p></div>
+    <div class="shsec"><h3>收货信息<span class="hint">第一次填好，下次选这家店会自动带出</span></h3><div class="shf">${toF('org', '收货方', 'w2')}${toF('person', '收件人')}${toF('phone', '电话')}${toF('addr', '地址', 'w4')}</div></div>
+    <div class="shsec"><h3>寄送</h3><div class="shf"><label>发货日期<input type="date" id="shdate" value="${esc(d.date)}"></label><label>寄送方式<select id="shvia">${SHIP_VIA.map(x => `<option ${x === d.via ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label id="shtrackl" ${d.via === '邮寄' ? '' : 'hidden'}>快递单号<input id="shtrack" value="${esc(d.track)}" placeholder="发出后再填也可以"></label><label>发货人<select id="shby">${[...new Set([...USERS, d.by].filter(Boolean))].map(u => `<option ${u === d.by ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label></div></div>
+    <div class="shsec"><h3>产品<input type="search" id="shfind" placeholder="搜索名称 / 款号 / 条码" value="${esc(d.find)}"></h3>
+      <div class="wrap shlist"><table><thead><tr><th>产品</th><th>款号</th><th class="n">本仓</th><th>出货数量</th><th>其中样品</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">没有符合的产品</td></tr>'}</tbody></table></div></div>
+    <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span><button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库并打印</button><p class="msg" id="shmsg2"></p></div>
+    <div class="tools"><button data-act="shfile">导入出货单 CSV</button><input type="file" id="shfile" accept=".csv,.xlsx,.xls,text/csv" hidden><span class="hint">在 Excel 里做好的出货单也可以导进来，核对后再点「出库并打印」。</span></div><p class="msg" id="shmsg"></p>
+  </div>
+  <div class="shr"><p class="hint">打印预览（A4）</p><div class="shprev" id="shprev">${shipHTML(shipFromDraft())}</div></div></div>
+  <h3 class="sub">出货记录</h3>
+  <div class="wrap"><table><thead><tr><th>单号</th><th>日期</th><th>店铺</th><th>类型</th><th class="n">款</th><th class="n">件</th><th>发货人</th><th>寄送</th><th></th></tr></thead><tbody>${recs || '<tr><td colspan="9" class="empty">还没有出货记录</td></tr>'}</tbody></table></div>`;
+}
+function shipSet(pid, k, v) {
+  const L = ui.sh.lines[pid] || (ui.sh.lines[pid] = { q: 0, s: 0 });
+  L[k] = Math.max(0, parseInt(v, 10) || 0);
+  if (!L.q && !L.s) delete ui.sh.lines[pid];
+  const tr = $(`#view tr[data-row="${pid}"]`); if (tr) tr.classList.toggle('on', !!(L.q > 0));
+  shipRefresh();
+}
+function shipGo(btn) {
+  const d = ui.sh, c = C(d.ch), msg = $('#shmsg2'); msg.classList.remove('ok');
+  if (!c) { msg.textContent = '请先选店铺。'; return; }
+  const s = shipFromDraft();
+  if (!s.lines.length) { msg.textContent = '还没有填出货数量。'; return; }
+  if (!d.date) { msg.textContent = '请填发货日期。'; return; }
+  const over = s.lines.filter(l => l.sample > l.qty); if (over.length) { msg.textContent = over.map(l => l.name).join('、') + '：样品数不能比出货数量多。'; return; }
+  if (ships().some(x => x.no === s.no)) { msg.textContent = `单号 ${s.no} 已经出库过了，不会重复扣库存。`; return; }
+  const m = compute(), short = s.lines.filter(l => l.qty > m[l.pid].wh);
+  if (short.length && !twoStep(btn, 'shshort', '本仓不够，仍然出库')) { msg.textContent = short.map(l => `${l.name} 本仓只有 ${m[l.pid].wh} 件`).join('；') + '。确认无误请再点一次。'; return; }
+  const id = uid(), type = SHIP_TX[c.type] || 'sale';
+  Object.assign(s, { id, by: s.by || shipFrom().by, created: user }); if (s.via !== '邮寄') s.track = '';
+  c.ship = Object.assign({}, c.ship, { via: s.via });
+  for (const l of s.lines) S.tx.push({ id: uid(), date: s.date, pid: l.pid, type, ch: c.id, qty: l.qty, by: user, note: '出货 ' + s.no + (l.sample ? '（含样品 ' + l.sample + '）' : ''), ship: id });
+  ships().push(s); save();
+  ui.sh = newDraft(); saveDraft(); render();
+  toast(`${s.no} 已出库：${s.lines.length} 款 ${s.lines.reduce((a, l) => a + l.qty, 0)} 件`);
+  printShip(s);
+}
+
+/* 导入出货单 CSV / Excel：读进来先填到出货页，核对后再出库 */
+function parseCSV(text) {
+  text = String(text).replace(/^﻿/, ''); const rows = []; let row = [], cell = '', q = false;
+  const sep = (text.split(/\r?\n/)[0].match(/\t/g) || []).length > (text.split(/\r?\n/)[0].match(/,/g) || []).length ? '\t' : ',';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(x => String(x).trim() !== ''));
+}
+function normDate(v) {
+  v = String(v ?? '').trim(); if (!v) return '';
+  if (/^\d{5}(\.\d+)?$/.test(v)) { const d = new Date(Math.round((Number(v) - 25569) * 864e5)); return d.toISOString().slice(0, 10); }   // Excel 日期序号
+  const m = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/.exec(v); if (m) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  const m2 = /^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/.exec(v); if (m2) { const y = m2[3].length === 2 ? '20' + m2[3] : m2[3]; return y + '-' + m2[1].padStart(2, '0') + '-' + m2[2].padStart(2, '0'); }
+  return '';
+}
+function shipMatch(pidv, sku, name, bc) {   // 先认产品编号；再认品名（旧箱单的款号写错过，品名更可靠）；再认款号、条码
+  if (pidv && P(pidv)) return P(pidv);
+  const all = S.products, nn = nz(name);
+  const tail = p => nz(String(p.name).split('·').pop());
+  const hit = p => { const a = nz(p.name), t = tail(p); return a && nn.includes(a) ? a.length : t && nn.includes(t) ? t.length : 0; };   // 名字越长越具体：「鹅黄」优先于「黄」
+  const ser = p => lcs(nn, nz(String(p.series).replace(/（[^）]*）/g, '')));
+  const score = p => nn ? (hit(p) ? 10 + hit(p) : 0) + ser(p) : 0;
+  const best = (list, min) => { if (!list.length) return null; const sc = list.map(score), top = Math.max(...sc); if (top < min) return null; return sc.filter(x => x === top).length === 1 ? list[sc.indexOf(top)] : null; };
+  const byName = nn ? best(all.filter(p => p.active !== false && hit(p) && ser(p) >= 2), 13) : null; if (byName) return byName;   // 品名和系列都要对得上
+  let c = sku ? all.filter(p => p.sku && p.sku.toUpperCase() === sku.toUpperCase()) : [];
+  if (c.length === 1) return c[0]; if (c.length) { const b = best(c, 11); if (b) return b; }
+  c = bc ? all.filter(p => p.barcode && p.barcode === bc) : [];
+  if (c.length === 1) return c[0]; if (c.length) { const b = best(c, 11); if (b) return b; }
+  return nn ? findProduct(name) : null;
+}
+function shipImport(rows, src) {
+  const say = t => { const el = $('#shmsg'); if (el) { el.classList.remove('ok'); el.textContent = t; } };
+  const hi = rows.findIndex(r => r.some(x => /^(数量|件数)/.test(String(x).trim())));
+  if (hi < 0) { say('没找到「数量」这一列。第一行要有表头：出货单号、日期、店铺、产品编号、款号、品名、数量……'); return; }
+  const H = rows[hi].map(x => String(x).replace(/\s/g, '')), col = (...ns) => H.findIndex(h => ns.some(n => h === n || h.startsWith(n)));
+  const ci = { no: col('出货单号', '单号'), date: col('日期', '发货日期'), ch: col('店铺', '渠道', '收货方'), pid: col('产品编号'), sku: col('款号', 'number'), name: col('品名', 'ProductName', '产品'), bc: col('条码', 'barcode'), qty: col('数量', '件数'), smp: col('其中样品', '样品'), rm: col('备注', 'Remark'), via: col('寄送方式'), track: col('快递单号'), by: col('发货人') };
+  const v = (r, k) => ci[k] >= 0 ? String(r[ci[k]] ?? '').trim() : '';
+  const body = rows.slice(hi + 1).filter(r => (toNum(v(r, 'qty')) || 0) > 0);
+  if (!body.length) { say('文件里没有数量大于 0 的行。'); return; }
+  const nos = [...new Set(body.map(r => v(r, 'no')).filter(Boolean))];
+  if (nos.length > 1) { say(`这个文件里有 ${nos.length} 张出货单（${nos.join('、')}），一次只能导入一张。`); return; }
+  const no = nos[0] || '';
+  if (no && ships().some(s => s.no === no)) { say(`${no} 已经出库过了，不会重复导入。`); return; }
+  const lines = {}, miss = [];
+  for (const r of body) {
+    const p = shipMatch(v(r, 'pid'), v(r, 'sku'), v(r, 'name'), v(r, 'bc'));
+    if (!p) { miss.push(v(r, 'name') || v(r, 'sku') || v(r, 'bc') || '（空行）'); continue; }
+    const L = lines[p.id] || (lines[p.id] = { q: 0, s: 0 }), rs = /含\s*(\d+)\s*件?\s*样品/.exec(v(r, 'rm')); L.q += toNum(v(r, 'qty')) || 0; L.s += toNum(v(r, 'smp')) || (rs ? Number(rs[1]) : 0);
+  }
+  const first = body[0], chv = v(first, 'ch');
+  const ch = chv ? (S.channels.find(c => c.name === chv) || S.channels.find(c => chv.includes(c.name) || c.name.includes(chv))) : null;
+  ui.sh = Object.assign(newDraft(), { ch: ch ? ch.id : '', date: normDate(v(first, 'date')) || today(), via: normVia(v(first, 'via')) || ((ch && ch.ship && ch.ship.via) || '邮寄'), track: v(first, 'track'), by: v(first, 'by') || shipFrom().by, lines, no });
+  saveDraft(); render();
+  const n = Object.keys(lines).length, pcs = Object.values(lines).reduce((a, l) => a + l.q, 0), el = $('#shmsg');
+  if (el) { el.classList.toggle('ok', !miss.length && !!ch); el.textContent = `已读入 ${src}：${n} 款 ${pcs} 件。${ch ? '' : (chv ? `店铺「${chv}」没对上，` : '') + '请先选店铺。'}${miss.length ? `有 ${miss.length} 行没对上产品（${miss.slice(0, 5).join('、')}${miss.length > 5 ? '…' : ''}），请在列表里手动填。` : ''}核对右边的出货单，没问题点「出库并打印」。` }
+}
+function shipFile(f) {
+  const say = t => { const el = $('#shmsg'); if (el) el.textContent = t; };
+  if (/\.xlsx?$/i.test(f.name)) {
+    if (!window.XLSX) { say('读不了 Excel 文件，请另存为 CSV 再导入。'); return; }
+    f.arrayBuffer().then(buf => { const wb = XLSX.read(buf, { type: 'array' }); shipImport(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: false }), f.name); }).catch(() => say('这个文件读不出来。'));
+    return;
+  }
+  f.arrayBuffer().then(buf => {
+    let text; try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { text = new TextDecoder('gbk').decode(buf); }   // Excel 存的中文 CSV 可能是 GBK
+    shipImport(parseCSV(text), f.name);
+  }).catch(() => say('这个文件读不出来。'));
+}
+function shipSettingsCard() {
+  const f = shipFrom(), inp = (k, l, w) => `<p><label>${l}<br><input data-sf="${k}" value="${esc(f[k])}" style="width:100%;max-width:${w}px"></label></p>`;
+  return `<div><h3>出货单</h3><p>印在出货单「发货」一栏和签收栏里的信息。</p>${inp('brand', '品牌', 240)}${inp('company', '公司', 360)}${inp('addr', '地址', 420)}${inp('mail', '邮箱', 240)}
+    <p><label>默认发货人<br><select data-sf="by">${[...new Set([...USERS, f.by])].map(u => `<option ${u === f.by ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label></p></div>`;
+}
+
 /* ---------- 产品 ---------- */
 function vProducts() {
   const used = new Set(S.tx.map(t => t.pid));
@@ -744,6 +1019,7 @@ function vChannels() {
       const used = S.tx.some(t => t.ch === c.id), off = c.active === false;
       rows += `<tr data-drop="${c.id}" data-dir="v" class="${off ? 'off' : ''}"><td class="grip" draggable="true" data-drag="${c.id}" title="按住上下拖动">⠿</td>
       <td class="ed"><input data-cid="${c.id}" data-f="name" value="${esc(c.name)}"></td>
+      <td class="ed"><input data-cid="${c.id}" data-f="short" value="${esc(c.short || '')}" placeholder="${esc(autoShort(c.name))}" style="width:90px" title="库存页表头显示的名字，留空 = 自动"></td>
       <td class="ed"><select data-cid="${c.id}" data-f="type">${Object.entries(CH_TYPES).map(([k, v]) => `<option value="${k}" ${c.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td class="ed"><input class="num pct" type="number" min="0" max="100" step="1" data-cid="${c.id}" data-f="rate" value="${Math.round(rateOf(c) * 100)}"> %</td>
       ${num(cum)}<td class="n">${c.type === 'consign' ? at : ''}</td>
@@ -752,9 +1028,9 @@ function vChannels() {
       <td>${used ? '' : `<button class="sm" data-act="delc" data-id="${c.id}">删除</button>`}</td></tr>`;
     });
   }
-  return `<p class="note">类型可以随时改：直营 = 卖出即出库；订货 = 对方直接向我们买货（比如财神庙），发出即卖出，「结算比例」填给他们的批发折扣；代发 = 合作店铺有订单我们才发，发出即售出，库存页多一列「退回」；寄售 = 货放在店里、卖出前仍属于我们；赠送 = KOL、朋友。改类型时，这个渠道以前的数量会一起换成新口径，不会丢。<br>不再合作的渠道点小眼睛隐藏：库存页不再显示这一列，但卖过的数量照样有效。拖左边的 ⠿ 或点 ↑ ↓ 调整顺序，库存页的列顺序跟着变。<br>结算比例 = 卖出一件我们拿零售价的百分之几。四六分填 60，五五分填 50，45/55 填 55。个别产品在这家店价格不一样的，点库存页的产品名，在「各渠道单价」里单独填。</p>
+  return `<p class="note">类型可以随时改：直营 = 卖出即出库；订货 = 对方直接向我们买货（比如财神庙），发出即卖出，「结算比例」填给他们的批发折扣；代发 = 合作店铺有订单我们才发，发出即售出，库存页多一列「退回」；寄售 = 货放在店里、卖出前仍属于我们；赠送 = KOL、朋友。改类型时，这个渠道以前的数量会一起换成新口径，不会丢。<br>不再合作的渠道点小眼睛隐藏：库存页不再显示这一列，但卖过的数量照样有效。拖左边的 ⠿ 或点 ↑ ↓ 调整顺序，库存页的列顺序跟着变。<br>表头简称 = 库存页表头上显示的短名字，留空就自动取（「淘宝 TAO」→ 淘宝，「寄售（未分店）」→ 未分店）；对账、流水、出货单仍用全名。<br>结算比例 = 卖出一件我们拿零售价的百分之几。四六分填 60，五五分填 50，45/55 填 55。个别产品在这家店价格不一样的，点库存页的产品名，在「各渠道单价」里单独填。</p>
   <div class="tools"><span class="addch"><input data-add="channel" placeholder="＋ 新渠道，输入名字回车"><select id="newch">${Object.entries(CH_TYPES).reverse().map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></span></div>
-  <div class="wrap"><table><thead><tr><th></th><th>名称</th><th>类型</th><th>结算比例（我们拿）</th><th class="n">累计出货</th><th class="n">现在在店</th><th>显示</th><th>顺序</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  <div class="wrap"><table><thead><tr><th></th><th>名称</th><th>表头简称</th><th>类型</th><th>结算比例（我们拿）</th><th class="n">累计出货</th><th class="n">现在在店</th><th>显示</th><th>顺序</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 /* ---------- 设置 ---------- */
@@ -765,6 +1041,7 @@ function vSettings() {
   <div><h3>数据保存在哪里</h3><p>现在是试用版，数据只存在这台电脑的这个浏览器里，Burke 那边看不到。上传到 GitHub 之后才会两人共用。试用期间建议改完就导出一份备份。</p></div>
   <div><h3>备份</h3><p>导出全部产品、渠道和流水为一个 JSON 文件；换电脑或出问题时可以导入恢复。</p><button data-act="export">导出备份</button> <button data-act="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div>
   <div><h3>导出库存表</h3><p>当前库存导出成 CSV，可以用 Excel / Numbers 打开。</p><button data-act="csv">导出 CSV</button></div>
+  ${shipSettingsCard()}
   <div><h3>恢复到初始数据</h3><p>丢弃这个浏览器里的所有修改，回到 2026-11-12 从旧表导入的状态。</p><button class="warn" data-act="reset">恢复初始数据</button><p class="msg" id="rmsg"></p></div></div>`;
 }
 
@@ -785,12 +1062,14 @@ function vCloud() {
     <button class="primary" data-act="cconnect">保存并连接</button> ${Cloud.ready() ? '<button data-act="cforget">在这台设备上退出</button>' : ''}
     <p class="hint">令牌只存在这台设备的这个浏览器里，不会上传到任何地方。换电脑、换浏览器、手机上打开，都要重新填一次。退出会清掉这台设备上的令牌和缓存，GitHub 上的数据不受影响。</p></div>
   <div><h3>备份</h3><p>导出全部数据为一个 JSON 文件，自己留一份。导入备份会<b>覆盖线上数据</b>（之前的版本在 GitHub 修改历史里还能找回）。</p><button data-act="export">导出备份</button> <button data-act="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div>
-  <div><h3>导出库存表</h3><p>当前库存导出成 CSV，可以用 Excel / Numbers 打开。</p><button data-act="csv">导出 CSV</button></div></div>`;
+  <div><h3>导出库存表</h3><p>当前库存导出成 CSV，可以用 Excel / Numbers 打开。</p><button data-act="csv">导出 CSV</button></div>
+  ${shipSettingsCard()}</div>`;
 }
 function syncStatus() {
   const el = $('#saved'); if (!el) return;
   if (!CLOUD) return;
   el.classList.toggle('neg', !!Cloud.err);
+  setTimeout(() => { el.title = el.textContent; });
   el.textContent = !Cloud.ready() ? '还没连接 GitHub，请到「设置」'
     : Cloud.err ? Cloud.err + (Cloud.dirty ? '。修改先存在本机，会自动重试' : '')
     : Cloud.missing ? '仓库里还没有数据'
@@ -801,7 +1080,7 @@ function syncStatus() {
 function changeNote(b, s) {   // 写进 GitHub 修改历史的一句话
   if (!b) return '上传初始数据';
   const parts = [], txNew = [];
-  for (const [k, name] of [['tx', '流水'], ['settles', '对账记录'], ['products', '产品'], ['channels', '渠道']]) {
+  for (const [k, name] of [['tx', '流水'], ['ships', '出货单'], ['settles', '对账记录'], ['products', '产品'], ['channels', '渠道']]) {
     const B = new Map((b[k] || []).map(x => [x.id, JSON.stringify(x)])), ids = new Set(); let add = 0, mod = 0, del = 0;
     for (const x of s[k] || []) { ids.add(x.id); const o = B.get(x.id); if (o == null) { add++; if (k === 'tx') txNew.push(x); } else if (o !== JSON.stringify(x)) mod++; }
     for (const id of B.keys()) if (!ids.has(id)) del++;
@@ -928,8 +1207,9 @@ function render(keepFocus) {
   $('#title').textContent = VIEWS.find(v => v[0] === view)[1];
   const w0 = $('#view .wrap'), sl = w0 ? w0.scrollLeft : 0, st = w0 ? w0.scrollTop : 0, sy = window.scrollY, same = $('#view').dataset.v === view;
   $('#view').dataset.v = view;
-  $('#view').innerHTML = { stock: vStock, ledger: vLedger, settle: vSettle, products: vProducts, channels: vChannels, settings: vSettings }[view]();
+  $('#view').innerHTML = { stock: vStock, ship: vShip, ledger: vLedger, settle: vSettle, products: vProducts, channels: vChannels, settings: vSettings }[view]();
   if (view === 'settle' && !ui.scal && C(ui.sch) && C(ui.sch).type === 'consign') { if (ui.simp) applyImport(); else settleSum(); }
+  if (view === 'stock') { fitGrid(); hcol = null; const ci = $('#cellin'); if (ci) { cellInfo(ci.dataset.pid, ci.dataset.col); if (document.activeElement !== ci && !($('#dlg') && $('#dlg').open)) { ci.focus(); ci.select(); } } }
   const w1 = $('#view .wrap'); if (same && w1) { w1.scrollLeft = sl; w1.scrollTop = st; window.scrollTo(0, sy); }
   if (f && $('#' + f)) { const el = $('#' + f); el.focus(); try { el.setSelectionRange(pos, pos); } catch (e) {} }
 }
@@ -956,10 +1236,17 @@ document.addEventListener('click', e => {
   if (a === 'cell') { ui.act = b.dataset.pid + '|' + b.dataset.col; render(); const i = $('#cellin'); if (i) { i.focus(); i.select(); } }
   else if (a === 'step') { const i = $('#cellin'); commitInput(); applyDelta(i.dataset.pid, i.dataset.col, Number(b.dataset.d)); render(); }
   else if (a === 'show') { ui.show = b.dataset.v; render(); }
+  else if (a === 'addto') { ui.addto = b.dataset.k && ui.addto !== b.dataset.k ? b.dataset.k : null; if (ui.addto) { const [c] = ui.addto.split('|'); if (c.startsWith('cat:')) ui.cclosed[c.slice(4)] = false; else { ui.cclosed[c] = false; ui.closed[ui.addto] = false; } } render(); const i = $('#view [autofocus]'); if (i) { i.focus(); i.scrollIntoView({ block: 'nearest' }); } }
+  else if (a === 'addch') { ui.addch = ui.addch === id ? null : id; render(); const i = $('#view th.addc input'); if (i) { i.focus(); i.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } }
+  else if (a === 'edit') { ui.edit = !ui.edit; ui.act = null; ui.addto = null; ui.addch = null; ui.rn = null; render(); }
+  else if (a === 'rnch') { ui.rn = id; render(); const i = $('#view input.rn'); if (i) { i.focus(); i.select(); } }
+  else if (a === 'golog') { ui.lp = b.dataset.pid || ''; ui.lc = b.dataset.ch || ''; ui.lt = b.dataset.t || ''; ui.lh = true; ui.lq = ''; location.hash = '#ledger'; }
+  else if (a === 'gosettle') { ui.sch = b.dataset.ch; ui.scal = false; location.hash = '#settle'; }
+  else if (a === 'lpclear') { ui.lp = ''; render(); }
   else if (a === 'cat') { ui.cat = b.dataset.v; render(); }
   else if (a === 'gen') { ui.gen = ui.gen === id ? null : id; ui.open[id] = true; render(); genPreview(); }
   else if (a === 'genok') { const code = genCode(); if (!code) { $('#ghint').textContent = '系列、品类、颜色、序号都要选。'; return; } const p = P(id), cat = (SKU_CAT.find(x => x[0] === $('#gcat').value) || [])[2]; p.sku = code; delete p.color; if (!p.cat && cat) p.cat = cat; ui.gen = null; save(); render(); }
-  else if (a === 'hides') { const v = viewState(), k = b.dataset.k; v.hideSeries = v.hideSeries.includes(k) ? v.hideSeries.filter(x => x !== k) : v.hideSeries.concat(k); if (!v.hideSeries.length && ui.show === 'hidden' && !S.products.some(p => p.active === false) && !S.channels.some(c => c.active === false)) ui.show = 'all'; save(); render(); }
+  else if (a === 'hides') { const v = viewState(), k = b.dataset.k; v.hideSeries = v.hideSeries.includes(k) ? v.hideSeries.filter(x => x !== k) : v.hideSeries.concat(k); save(); render(); }
   else if (a === 'smove') { const k = b.dataset.k, c = b.dataset.c || '', d = Number(b.dataset.d), hs = new Set(viewState().hideSeries), order = [...new Set(S.products.filter(p => p.active !== false && !hs.has(p.series) && (p.cat || '') === c).map(p => p.series))], i = order.indexOf(k), t = order[i + d]; if (t != null) { moveSeries(k, t, d > 0); render(); } }
   else if (a === 'cfold') { ui.cclosed[b.dataset.k] = !ui.cclosed[b.dataset.k]; render(); }
   else if (a === 'hidecat') { const v = viewState(), k = b.dataset.k; v.hideCat = v.hideCat.includes(k) ? v.hideCat.filter(x => x !== k) : v.hideCat.concat(k); save(); render(); }
@@ -967,7 +1254,7 @@ document.addEventListener('click', e => {
     const vis = v.catOrder.filter(c => !hc.has(c) && S.products.some(p => (p.cat || '') === c && p.active !== false && !hs.has(p.series))), i = vis.indexOf(k), t = vis[i + d]; if (t == null) return;
     v.catOrder = v.catOrder.filter(c => c !== k); v.catOrder.splice(v.catOrder.indexOf(t) + (d > 0 ? 1 : 0), 0, k); save(); render(); }
   else if (a === 'vis') openVis();
-  else if (a === 'gmove') { const vis = gridCols().filter(g => g.chs.length).map(g => g.t), i = vis.indexOf(id), t = vis[i + Number(b.dataset.d)]; if (t) { moveGroup(id, t, Number(b.dataset.d) > 0); render(); } }
+  else if (a === 'gmove') { const vis = gridCols().filter(g => ui.edit || g.chs.length).map(g => g.t), i = vis.indexOf(id), t = vis[i + Number(b.dataset.d)]; if (t) { moveGroup(id, t, Number(b.dataset.d) > 0); render(); } }
   else if (a === 'hidep') { const p = P(id); p.active = p.active === false; save(); render(); }
   else if (a === 'hidec') { const c = C(id); c.active = c.active === false; save(); render(); }
   else if (a === 'chup' || a === 'chdown') {
@@ -1040,6 +1327,14 @@ document.addEventListener('click', e => {
     ui.simp = null; ui.sopen[sid] = true; save(); render();
     if ($('#smsg')) $('#smsg').classList.add('ok'), $('#smsg').textContent = `已保存 ${month} 账单：${lines.reduce((x, l) => x + l.qty, 0)} 件记为卖出。明细在下面。`;
   }
+  else if (a === 'shch') { ui.sh.ch = id; const cv = C(id) && C(id).ship && C(id).ship.via; if (cv) ui.sh.via = cv; saveDraft(); render(); }
+  else if (a === 'shstep') { const pid = b.dataset.spid; shipSet(pid, 'q', ((ui.sh.lines[pid] || {}).q || 0) + Number(b.dataset.d)); const i = $(`#view input.shq[data-spid="${pid}"]`); if (i) i.value = (ui.sh.lines[pid] || {}).q || ''; }
+  else if (a === 'shgo') shipGo(b);
+  else if (a === 'shclear') { if (!Object.keys(ui.sh.lines).length || twoStep(b, 'shclear', '确认清空')) { const ch = ui.sh.ch; ui.sh = newDraft(); ui.sh.ch = ch; saveDraft(); render(); } }
+  else if (a === 'shfile') $('#shfile').click();
+  else if (a === 'shprint') { const s = ships().find(x => x.id === id); if (s) printShip(s); }
+  else if (a === 'shcsv') { const s = ships().find(x => x.id === id); if (s) download(`${s.date}-出货单-${s.chName}-${s.no}.csv`, shipCSV(s), 'text/csv'); }
+  else if (a === 'shundo') { if (twoStep(b, 'shundo' + id, '确认撤销，货退回本仓')) { S.tx = S.tx.filter(t => t.ship !== id); S.ships = ships().filter(x => x.id !== id); save(); render(); toast('已撤销这张出货单'); } }
   else if (a === 'export') download(today() + '-forphor-erp-备份.json', JSON.stringify(S), 'application/json');
   else if (a === 'import') { if (!CLOUD || twoStep(b, 'import', '确认：用备份覆盖线上数据')) $('#file').click(); }
   else if (a === 'cconnect') {
@@ -1064,7 +1359,12 @@ document.addEventListener('click', e => {
 document.addEventListener('submit', e => { if (e.target.id === 'rf') { e.preventDefault(); submitRecord(); } });
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.id === 'q') { ui.q = t.value; render(true); }
+  if (t.classList.contains('shq')) shipSet(t.dataset.spid, 'q', t.value);
+  else if (t.classList.contains('shs')) shipSet(t.dataset.spid, 's', t.value);
+  else if (t.id === 'shfind') { ui.sh.find = t.value; saveDraft(); render(true); }
+  else if (t.dataset.shto) { const c = C(ui.sh.ch); if (c) { c.ship = Object.assign({}, c.ship, { [t.dataset.shto]: t.value.trim() }); shipRefresh(); } }
+  else if (['shdate', 'shvia', 'shtrack'].includes(t.id)) { ui.sh[t.id.slice(2)] = t.value; if (t.id === 'shvia') { const l = $('#shtrackl'); if (l) l.hidden = t.value !== '邮寄'; } shipRefresh(); }
+  else if (t.id === 'q') { ui.q = t.value; render(true); }
   else if (t.id === 'lq') { ui.lq = t.value; render(true); }
   else if (t.id === 'pq') { ui.pq = t.value; render(true); }
   else if (t.classList.contains('calin')) { const tr = t.closest('tr'), d = Number(t.value) - Number(tr.dataset.have); tr.querySelector('.caldiff').textContent = t.value === '' || !d ? '' : (d > 0 ? '+' : '') + d; t.classList.remove('bad');
@@ -1087,6 +1387,11 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'shfile') { const f = t.files[0]; if (f) shipFile(f); t.value = ''; return; }
+  if (t.id === 'shby') { ui.sh.by = t.value; shipRefresh(); return; }
+  if (t.dataset.shto) { save(); return; }
+  if (t.dataset.sf) { S.shipFrom = Object.assign(shipFrom(), { [t.dataset.sf]: t.value.trim() }); if (t.dataset.sf === 'by') { ui.sh.by = t.value; saveDraft(); } save(); return; }
+  if (t.dataset.spid || ['shdate', 'shvia', 'shtrack', 'shfind'].includes(t.id)) return;
   if (['gser', 'gcat', 'gcol', 'gnum'].includes(t.id)) { if (t.id !== 'gnum') $('#gnum').value = t.id === 'gcol' && $('#gnum').value ? $('#gnum').value : ''; genPreview(); return; }
   if (t.id === 'caladd') { const p = findProduct(t.value); if (p) { const keep = {}; document.querySelectorAll('#view tr[data-pid]').forEach(tr => { keep[tr.dataset.pid] = [tr.querySelector('.calin').value, (tr.querySelector('.calsel') || {}).value]; }); ui.scalAdd.push(p.id); render(); for (const [k, [v, h]] of Object.entries(keep)) { const i = $(`#view tr[data-pid="${k}"] .calin`); if (i) { i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); const se = $(`#view tr[data-pid="${k}"] .calsel`); if (se && h && [...se.options].some(o => o.value === h)) se.value = h; } } } }
   else if (t.id === 'smi') { ui.simp.mi = Number(t.value); render(); }
@@ -1119,6 +1424,7 @@ document.addEventListener('change', e => {
   else if (t.dataset.pid) {
     const p = P(t.dataset.pid), k = t.dataset.f;
     if (k === 'active') p.active = t.checked;
+    else if (k === 'stockOnly') { p.stockOnly = t.checked; save(); render(); return; }
     else if (k === 'cost' || k === 'price') { const v = t.value === '' ? null : Number(t.value); p[k] = v != null && (isNaN(v) || v < 0) ? null : v; if (p[k] == null) t.value = ''; }
     else p[k] = t.value.trim();
     if (view === 'stock' && ['name', 'series', 'color', 'cat', 'sku'].includes(k)) { save(); render(); return; }
@@ -1127,21 +1433,75 @@ document.addEventListener('change', e => {
   else if (t.dataset.cid) {
     const c = C(t.dataset.cid), k = t.dataset.f;
     if (k === 'rate') { const v = Number(t.value); c.rate = isNaN(v) || t.value === '' ? null : Math.min(100, Math.max(0, v)) / 100; save(); }
-    else if (k === 'name') { c.name = t.value.trim() || c.name; t.value = c.name; save(); } else if (k === 'type') { retypeChannel(c, t.value); render(); }
+    else if (k === 'name') { c.name = t.value.trim() || c.name; t.value = c.name; save(); render(); } else if (k === 'short') { const v = t.value.trim(); if (!v || v === autoShort(c.name)) delete c.short; else c.short = v; save(); render(); } else if (k === 'type') { retypeChannel(c, t.value); render(); }
   }
 });
 document.addEventListener('keydown', e => {
   const add = e.target.dataset && e.target.dataset.add;
+  if (add && e.key === 'Escape' && (ui.addto || ui.addch)) { ui.addto = null; ui.addch = null; render(); return; }
+  if (e.target.dataset && e.target.dataset.short) { if (e.key === 'Enter') { e.preventDefault(); commitShort(e.target); } else if (e.key === 'Escape') { ui.rn = null; render(); } return; }
   if (add && e.key === 'Enter') {
     e.preventDefault(); const v = e.target.value.trim(); if (!v) return;
-    if (add === 'channel') { addChannel(v, $('#newch').value); ui.show = 'all'; render(); if (view !== 'stock') return; const w = $('#view .wrap'); const th = [...document.querySelectorAll('#view th.r2')].find(x => x.firstChild.textContent === v); if (th && w) w.scrollLeft = th.offsetLeft - 260; }
+    if (add === 'channel') { const c = addChannel(v, e.target.dataset.type || ($('#newch') || {}).value); ui.addch = null; render(); if (view !== 'stock' || !c) return; const w = $('#view .wrap.grid'), th = $(`#view th[data-col="ch:${c.id}"]`); if (th && w) w.scrollLeft = Math.max(0, th.offsetLeft - 320); }
     else { const cat = e.target.dataset.cat, p = add === 'series' ? addProduct('新产品', v, cat) : addProduct(v, e.target.dataset.series, cat); ui.open[p.id] = add === 'series'; render(); if (add === 'series') { const i = $(`#view input[data-pid="${p.id}"][data-f="name"]`); i.focus(); i.select(); } else { const i = $(`#view input[data-add="product"][data-series="${CSS.escape(p.series)}"]`); if (i) i.focus(); } }
     return;
   }
   if (!ui.act) return;
-  if (e.key === 'Enter' && e.target.id === 'cellin') { e.preventDefault(); commitInput(); ui.act = null; render(); }
+  if (e.target.id === 'cellin' && (e.key === 'Enter' || e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    e.preventDefault(); clearTimeout(cellTimer);
+    const dir = e.key === 'Tab' ? (e.shiftKey ? 'l' : 'r') : e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey) ? 'u' : 'd';
+    const next = neighborCell(e.target, dir); commitInput();
+    ui.act = next ? next.dataset.pid + '|' + next.dataset.col : null; render();
+    const i = $('#cellin'); if (i) { i.focus(); i.select(); i.closest('td').scrollIntoView({ block: 'nearest', inline: 'nearest' }); cellInfo(i.dataset.pid, i.dataset.col); }
+  }
   else if (e.key === 'Escape') { ui.act = null; render(); }
 });
+function neighborCell(inp, dir) {   // 找相邻的可编辑格子
+  const td = inp.closest('td'), tr = td.closest('tr'), col = inp.dataset.col;
+  if (dir === 'l' || dir === 'r') { const cs = [...tr.querySelectorAll('td.cell')], i = cs.indexOf(td); return cs[i + (dir === 'r' ? 1 : -1)] || null; }
+  const rows = [...document.querySelectorAll('#view .wrap.grid tbody tr')].filter(r => r.querySelector('td.cell')), i = rows.indexOf(tr);
+  for (let k = i + (dir === 'd' ? 1 : -1); k >= 0 && k < rows.length; k += dir === 'd' ? 1 : -1) { const c = rows[k].querySelector(`td.cell[data-col="${col}"]`); if (c) return c; }
+  return null;
+}
+function cellInfo(pid, col) {   // 最下面一行：这一格的明细和最近几笔记录
+  const bar = $('#sbar'), p = P(pid); if (!bar || !p || !col) return;
+  const r = compute()[pid], chId = col.startsWith('ch:') || col.startsWith('rt:') ? col.slice(3) : null, c = chId ? C(chId) : null;
+  let what = '', nums = '', filt = t => t.pid === pid, tlog = '';
+  if (col === 'wh') { what = '本仓'; nums = `本仓 <b>${r.wh}</b>　累计进货 ${r.in}${p.stockOnly ? '　只记库存（卖灯记在灯罩上）' : '　累计卖出 ' + r.sold}`; filt = t => t.pid === pid && !t.ch; }
+  else if (col === 'in') { what = '进货'; nums = `累计进货 <b>${r.in}</b>`; filt = t => t.pid === pid && t.type === 'in'; tlog = 'in'; }
+  else if (col === 'sold') { what = '累计卖出'; nums = `各渠道累计卖出 <b>${r.sold}</b>`; }
+  else if (col === 'ret') { what = '直营退货'; nums = `累计退货 <b>${r.ret}</b>`; filt = t => t.pid === pid && t.type === 'ret' && !t.ch; tlog = 'ret'; }
+  else if (c && col.startsWith('rt:')) { what = c.name + ' 退回'; nums = `累计退回 <b>${r.retc[chId] || 0}</b>　累计发出 ${r.cum[chId] || 0}`; filt = t => t.pid === pid && t.ch === chId; }
+  else if (c && c.type === 'consign') { what = c.name + '（寄售）'; nums = `在店 <b>${r.ch[chId] || 0}</b>　累计寄出 ${r.cum[chId] || 0}　已卖 ${r.csold[chId] || 0}`; filt = t => t.pid === pid && t.ch === chId; }
+  else if (c) { what = c.name + '（' + CH_TYPES[c.type] + '）'; nums = `累计 <b>${r.cum[chId] || 0}</b>${r.retc[chId] ? '　退回 ' + r.retc[chId] : ''}`; filt = t => t.pid === pid && t.ch === chId; }
+  const recent = S.tx.filter(t => filt(t) && !t.hist).slice(-3).reverse().map(t => `${esc(String(t.date).slice(5))} ${esc(TYPES[t.type]?.l || t.type)} ${t.qty > 0 && t.type === 'adj' ? '+' : ''}${t.qty}${t.by ? ' · ' + esc(t.by) : ''}`).join('；');
+  bar.innerHTML = `<b class="sp">${esc(pname(p))}</b><span class="sx">×</span><b>${esc(what)}</b><span class="sn">${nums}</span><span class="sr">${recent ? '最近：' + recent : '还没有新记录（只有旧表导入的数）'}</span>`
+    + (col !== 'sold' ? `<button class="link" data-act="golog" data-pid="${pid}" data-ch="${chId || ''}" data-t="${tlog}">看流水 →</button>` : '')
+    + (c && c.type === 'consign' ? `<button class="link" data-act="gosettle" data-ch="${chId}">看对账 →</button>` : '');
+}
+let hcol = null;
+document.addEventListener('mouseover', e => {   // 十字定位：行变色，表头那一格也跟着亮
+  const td = e.target.closest && e.target.closest('#view .wrap.grid td');
+  if (!td) return;
+  const tr = td.closest('tr'), pc = tr.querySelector('[data-act=cell][data-pid]'), col = td.dataset.col || (td.classList.contains('cumsold') ? 'sold' : null);
+  const th = col ? document.querySelector(`#view .wrap.grid th[data-col="${col}"]`) : null;
+  if (hcol !== th) { if (hcol) hcol.classList.remove('hc'); if (th) th.classList.add('hc'); hcol = th; }
+  if (!ui.act && pc && col) cellInfo(pc.dataset.pid, col);
+});
+function fitGrid() {   // 让所有渠道尽量一屏放下：按屏幕宽度算每一列多宽，放不下再收一点
+  const w = $('#view .wrap.grid'); if (!w) return;
+  const t = w.querySelector('table'), ths = [...w.querySelectorAll('thead tr:nth-child(2) th:not(.addc)')], nsub = ths.filter(x => x.classList.contains('sub')).length, units = Math.max(1, ths.length - nsub + nsub * 0.72);
+  const avail = w.clientWidth - ((w.querySelector('thead th.c1') || {}).offsetWidth || 128) - 48 - 44 - 44 - 2 - [...w.querySelectorAll('thead th.addc')].reduce((a, x) => a + x.offsetWidth, 0);
+  let cw = Math.max(w.classList.contains('editing') ? 58 : 40, Math.min(78, Math.floor(avail / units)));   // 整理时名字要看全，宁可横向滚动
+  const set = () => { w.style.setProperty('--cw', cw + 'px'); w.style.setProperty('--cs', Math.round(cw * 0.72) + 'px'); };
+  set();
+  for (let i = 0; i < 4 && !w.classList.contains('editing'); i++) { const over = t.scrollWidth - w.clientWidth; if (over <= 0 || cw <= 40) break; cw = Math.max(40, cw - Math.ceil(over / units)); set(); }
+  for (const sp of w.querySelectorAll('thead th.r2>span.cn')) { sp.parentElement.classList.remove('tight'); if (sp.scrollWidth > sp.clientWidth) sp.parentElement.classList.add('tight'); }
+  const top = w.getBoundingClientRect().top, sb = $('#sbar');
+  w.style.maxHeight = Math.max(240, innerHeight - top - (sb ? sb.offsetHeight : 0) - 10) + 'px';
+}
+window.addEventListener('resize', () => { if (view === 'stock') fitGrid(); });
+document.addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.short && ui.rn) commitShort(e.target); });
 function genCode() { const a = $('#gser'), n = $('#gnum'); if (!a) return ''; const num = parseInt(n.value, 10); return a.value && $('#gcat').value && $('#gcol').value && num >= 1 && num <= 99 ? 'FF' + a.value + $('#gcat').value + $('#gcol').value + String(num).padStart(2, '0') : ''; }
 function genPreview() {
   if (!$('#gser')) return;
@@ -1291,5 +1651,5 @@ viewState();
 })();
 route();
 if (CLOUD) cloudPull(true);
-window.__erp = { compute, state: () => S, save, render, merge3, cloud: () => Cloud, cloudPull, cloudPush };
+window.__erp = { compute, state: () => S, save, render, merge3, cloud: () => Cloud, cloudPull, cloudPush, shipHTML };
 })();
