@@ -674,3 +674,26 @@ tr.grp td.c1 .sacts{background:var(--paper)}
 .wrap.grid th.addc.solo{width:52px;min-width:52px;max-width:52px}
 .wrap.grid thead th.c1,.wrap.grid thead th.c2,.wrap.grid thead th.cx{background:var(--paper)}
 .wrap.grid thead th.gh.consign{box-shadow:none}
+
+/* ===== 2026-12-14：产品名旁的小眼睛常驻；产品名这一列可以拖宽窄；平时也能拖动排序 ===== */
+.wrap.grid{--c1w:128px}
+.wrap.grid .c1{width:var(--c1w);min-width:var(--c1w);max-width:var(--c1w)}
+.wrap.grid .c2{left:var(--c1w)}
+.wrap.grid td.nm .link{max-width:calc(var(--c1w) - 36px)}
+.wrap.grid.editing .c1{width:calc(var(--c1w) + 84px);min-width:calc(var(--c1w) + 84px);max-width:calc(var(--c1w) + 84px)}
+.wrap.grid.editing .c2{left:calc(var(--c1w) + 84px)}
+.wrap.grid.editing td.nm .link{max-width:calc(var(--c1w) + 48px)}
+/* 小眼睛：平时浅浅的，鼠标移到这一行才清楚 */
+.wrap.grid td.nm>button.x.eye{float:right;opacity:.28;margin:2px 0 0 4px;padding:0}
+.wrap.grid tbody tr:hover td.nm>button.x.eye{opacity:.7}
+.wrap.grid td.nm>button.x.eye:hover{opacity:1}
+/* 拖动排序：按住产品名 */
+.wrap.grid td.nm[draggable]{cursor:grab}
+.wrap.grid td.nm[draggable] .link{cursor:pointer}
+/* 产品名表头右边线：按住左右拖 */
+.wrap.grid thead tr th.c1{overflow:visible}
+.wrap.grid .c1rz{position:absolute;top:0;bottom:0;right:0;width:7px;cursor:col-resize;z-index:5}
+.wrap.grid .c1rz::after{content:'';position:absolute;top:4px;bottom:4px;right:0;width:2px;background:var(--line);opacity:0;transition:opacity .12s}
+.wrap.grid thead th.c1:hover .c1rz::after{opacity:1}
+.wrap.grid .c1rz:hover::after,body.rz .wrap.grid .c1rz::after{background:var(--ink);opacity:1}
+body.rz,body.rz *{cursor:col-resize!important;user-select:none}

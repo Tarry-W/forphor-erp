@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-13c';
+const APP_VERSION = '2026-12-14';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -243,6 +243,7 @@ function addProduct(name, series, cat) {
 
 /* ---------- 库存（可直接改数字的表格） ---------- */
 const GSHORT = { sale: '直营', whole: '订货', drop: '代发', gift: '赠送', consign: '寄售' };
+let C1W = 128; try { C1W = Math.min(360, Math.max(90, +localStorage.getItem('forphor-erp-c1w') || 128)); } catch (e) {}
 function autoShort(n) {   // 表头简称：「淘宝 TAO」→ 淘宝，「寄售（未分店）」→ 未分店；自己填了简称就用自己的
   n = String(n || '').trim(); let m = n.match(/^.+?[（(](.+)[）)]$/); if (m) return m[1].trim();
   m = n.match(/^([\u3400-\u9fff]+)\s+[A-Za-z][A-Za-z ]*$/); return m ? m[1] : n;
@@ -359,11 +360,11 @@ function vStock() {
     if (!cclosed) for (const [series, psAll] of groups(cpsAll)) {
       const shid = hs.has(series), closed = shid || (ui.closed[cat + '|' + series] && !ui.q);
       const sctl = ed ? `<span class="sacts">${shid ? '' : `${ui.q ? '' : `<button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="-1" title="上移这个品类" ${visSers[0] === series ? 'disabled' : ''}>↑</button><button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="1" title="下移这个品类" ${visSers[visSers.length - 1] === series ? 'disabled' : ''}>↓</button>`}<button class="x add" data-act="addto" data-k="${esc(cat + '|' + series)}" title="在 ${esc(series)} 里加一个新颜色 / 花纹">＋颜色</button>`}${eyeBtn('hides', `data-k="${esc(series)}"`, shid, '整个品类')}</span>` : '';
-      rows += `<tr class="grp ${shid ? 'off' : ''}" data-act="fold" data-k="${esc(cat + '|' + series)}" ${ed && !ui.q && !shid ? `draggable="true" data-drag="s:${esc(series)}" data-drop="s:${esc(series)}" data-dir="v" title="按住可以上下拖动，调整品类顺序"` : ''}><td class="c1" title="${esc(series)}">${closed ? '＋' : '－'} ${esc(series || '未分类')}${sctl}</td>${sumCells(shid ? psAll : psAll.filter(p => p.active !== false))}</tr>`;
+      rows += `<tr class="grp ${shid ? 'off' : ''}" data-act="fold" data-k="${esc(cat + '|' + series)}" ${!ui.q && !shid ? `draggable="true" data-drag="s:${esc(series)}" data-drop="s:${esc(series)}" data-dir="v" title="按住可以上下拖动，调整品类顺序"` : ''}><td class="c1" title="${esc(series)}">${closed ? '＋' : '－'} ${esc(series || '未分类')}${sctl}</td>${sumCells(shid ? psAll : psAll.filter(p => p.active !== false))}</tr>`;
       if (closed) continue;
       for (const p of psAll) {
         const r = m[p.id], off = p.active === false;
-        rows += `<tr class="${off ? 'off' : ''}" ${ed ? `data-drop="p:${p.id}" data-dir="v"` : ''}><td class="c1 nm" style="${swatch(p)}" ${ed ? `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"` : ''}><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${ed ? eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品') : ''}</td>`
+        rows += `<tr class="${off ? 'off' : ''}" ${ui.q ? '' : `data-drop="p:${p.id}" data-dir="v"`}><td class="c1 nm" style="${swatch(p)}" ${ui.q ? '' : `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"`}><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品')}</td>`
           + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + (p.stockOnly ? `<td class="n ro cumin cumsold so" title="只记库存：卖灯记在灯罩上">—</td>` + cols.map((c, i) => i === 0 ? `<td class="so-note" colspan="${cols.length}">只记库存 · 卖灯记在灯罩上，盘点时直接改本仓</td>` : '').join('') : `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>` + cols.map(c => colCell(p, r, c)).join('')) + `</tr>`;
         if (ui.open[p.id]) {
           const at = Object.entries(r.ch).filter(e => e[1]).map(([k, v]) => `${esc(C(k)?.name || k)} ${v}`).join('　') || '无';
@@ -379,7 +380,7 @@ function vStock() {
     }
     if (ed && !ui.q && !chid && ui.addto === 'cat:' + cat) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="series" data-cat="${esc(cat)}" placeholder="${esc(cat || '未分类')} 里的新品类，输入名字回车" autofocus><button class="x mv" data-act="addto" data-k="" title="收起（Esc）">×</button></div></td></tr>`;
   }
-  const h1 = `<th class="c1" rowspan="2">产品</th><th class="n c2" rowspan="2" data-col="wh" title="现在仓库里的数量">本仓</th><th class="n cx" rowspan="2" data-col="in" title="累计进货">进货</th><th class="n cx" rowspan="2" data-col="sold" title="累计卖出：直营 + 代发 + 寄售店已结算的">卖出</th>` + groupsCh.map((g, gi) => {
+  const h1 = `<th class="c1" rowspan="2">产品<span class="c1rz" title="按住左右拖动，调整产品名这一列的宽度　双击恢复"></span></th><th class="n c2" rowspan="2" data-col="wh" title="现在仓库里的数量">本仓</th><th class="n cx" rowspan="2" data-col="in" title="累计进货">进货</th><th class="n cx" rowspan="2" data-col="sold" title="累计卖出：直营 + 代发 + 寄售店已结算的">卖出</th>` + groupsCh.map((g, gi) => {
     const fold = `<button class="fold" data-act="gfold" data-id="${g.t}" title="${g.fold ? '展开这一组' : '收起成一列'}">${g.fold ? '＋' : '－'}</button>`;
     const ctl = ed ? `<span class="gctl">${!g.chs.length ? '' : `<button class="x mv" data-act="gmove" data-id="${g.t}" data-d="-1" title="整组往左移" ${gi === 0 ? 'disabled' : ''}>‹</button><button class="x mv" data-act="gmove" data-id="${g.t}" data-d="1" title="整组往右移" ${gi === groupsCh.length - 1 ? 'disabled' : ''}>›</button>`}${g.fold ? '' : `<button class="x mv add1 ${ui.addch === g.t ? 'on' : ''}" data-act="addch" data-id="${g.t}" title="在「${GSHORT[g.t]}」里加一个新渠道">＋</button>`}${g.fold || !g.chs.length ? '' : fold}</span>` : g.fold ? '' : `<span class="gctl">${fold}</span>`;
     return `<th class="gh ${g.t} ${g.fold ? 'folded' : ''}" colspan="${cols.filter(c => c.g === g).length}" ${ed ? `draggable="true" data-drag="g:${g.t}" data-drop="g:${g.t}"` : ''} title="${esc(g.l)}${ed ? '　按住可以整组左右拖动' : ''}">${g.fold ? fold : ''}<span class="gn">${GSHORT[g.t]}</span>${ctl}</th>`;
@@ -393,7 +394,7 @@ function vStock() {
     const nm = ui.rn === c.c.id ? `<input class="rn" data-short="${c.c.id}" value="${esc(chShort(c.c))}" placeholder="${esc(autoShort(c.c.name))}" title="表头简称，留空 = 自动">` : `<span class="cn nmc" data-act="rnch" data-id="${c.c.id}" title="点一下改表头简称　全名：${esc(c.c.name)}">${esc(chShort(c.c))}</span>`;
     return `<th class="n r2 ${c.c.type} ${first(c)} ${c.off ? 'off' : ''}" draggable="true" data-drag="${c.c.id}" data-drop="${c.c.id}" data-col="ch:${c.c.id}" title="${tip}　按住可以左右拖动排序">${nm}<span class="ctl">${eyeBtn('hidec', `data-id="${c.c.id}"`, c.off, '这个渠道')}</span></th>`;
   }).join('');
-  const HELP = '点任意一格直接改数字或按 ＋ －，自动保存。回车 = 存好并跳到下一行，Tab = 右边一格，↑ ↓ 上下移，Esc 取消。\n鼠标停在格子上，最下面一行显示这一格的明细，点「看流水」看这一格的全部记录。\n点分类、品类的名字可以收起；渠道组右边的 － 收起成一列。\n点「整理」：隐藏的东西会浅色出现在原来的位置，点眼睛隐藏 / 恢复；＋ 点在哪里就加在哪里（新颜色、新品类、新渠道）；点表头名字改简称；按住拖动排序。\n寄售店的格子是现在还在店里的数量，旁边的小字是累计卖出。';
+  const HELP = '点任意一格直接改数字或按 ＋ －，自动保存。回车 = 存好并跳到下一行，Tab = 右边一格，↑ ↓ 上下移，Esc 取消。\n鼠标停在格子上，最下面一行显示这一格的明细，点「看流水」看这一格的全部记录。\n点分类、品类的名字可以收起；渠道组右边的 － 收起成一列。\n按住产品名或品类名可以上下拖动排序；产品名右边的眼睛 = 隐藏。拖「产品」表头的右边线，可以调整这一列的宽度。\n点「整理」：隐藏的东西会浅色出现在原来的位置，点眼睛隐藏 / 恢复；＋ 点在哪里就加在哪里（新颜色、新品类、新渠道）；点表头名字改简称；按住拖动排序。\n寄售店的格子是现在还在店里的数量，旁边的小字是累计卖出。';
   return `<div class="tools st">
     <input type="search" id="q" placeholder="搜索名称 / 款号 / 条码" value="${esc(ui.q)}">
     <div class="seg">${[['', '全部'], ...CATS4.map(c => [c, c])].map(([k, l]) => `<button data-act="cat" data-v="${k}" class="${ui.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -402,7 +403,7 @@ function vStock() {
       : `<button data-act="edit" title="隐藏 / 恢复、加新颜色 / 品类 / 渠道、排序、改表头简称">整理${nHid ? `<span class="badge">${nHid} 项隐藏</span>` : ''}</button>`}
     <button class="help" title="${esc(HELP)}">?</button>
     <span class="tot">本仓 <b>${wh}</b>　在店 <b>${out}</b>　进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b>${costed ? `　库存金额 <b>${money(val)}</b>` : ''}</span></div>
-  <div class="wrap grid ${ed ? 'editing' : ''}"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">没有符合的产品</td></tr>`}</tbody></table></div>
+  <div class="wrap grid ${ed ? 'editing' : ''}" style="--c1w:${C1W}px"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">没有符合的产品</td></tr>`}</tbody></table></div>
   <div id="sbar" class="sbar"><span class="hint">鼠标停在格子上，这里显示明细和最近记录。回车存好并跳到下一行，Tab 跳到右边。</span></div>`;
 }
 
@@ -1501,6 +1502,16 @@ function fitGrid() {   // 让所有渠道尽量一屏放下：按屏幕宽度算
   w.style.maxHeight = Math.max(240, innerHeight - top - (sb ? sb.offsetHeight : 0) - 10) + 'px';
 }
 window.addEventListener('resize', () => { if (view === 'stock') fitGrid(); });
+document.addEventListener('mousedown', e => {   // 拖「产品」表头的右边线调整宽度
+  const h = e.target.closest && e.target.closest('.c1rz'); if (!h) return;
+  e.preventDefault(); e.stopPropagation();
+  const w = h.closest('.wrap.grid'), x0 = e.clientX, w0 = C1W;
+  document.body.classList.add('rz');
+  const mv = ev => { C1W = Math.min(360, Math.max(90, Math.round(w0 + ev.clientX - x0))); w.style.setProperty('--c1w', C1W + 'px'); };
+  const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); document.body.classList.remove('rz'); try { localStorage.setItem('forphor-erp-c1w', C1W); } catch (er) {} fitGrid(); };
+  document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+});
+document.addEventListener('dblclick', e => { if (!e.target.closest || !e.target.closest('.c1rz')) return; C1W = 128; try { localStorage.setItem('forphor-erp-c1w', C1W); } catch (er) {} render(); });
 document.addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.short && ui.rn) commitShort(e.target); });
 function genCode() { const a = $('#gser'), n = $('#gnum'); if (!a) return ''; const num = parseInt(n.value, 10); return a.value && $('#gcat').value && $('#gcol').value && num >= 1 && num <= 99 ? 'FF' + a.value + $('#gcat').value + $('#gcol').value + String(num).padStart(2, '0') : ''; }
 function genPreview() {
