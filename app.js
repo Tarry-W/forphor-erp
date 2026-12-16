@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-14';
+const APP_VERSION = '2026-12-15';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -161,7 +161,7 @@ function compute() {
     }
   }
   for (const k in m) m[k].out = Object.values(m[k].ch).reduce((a, b) => a + b, 0);
-  for (const p of S.products) if (p.stockOnly && m[p.id]) { m[p.id].sold = 0; m[p.id].out = 0; m[p.id].so = true; }   // 灯架：只看本仓，卖出记在灯罩上
+  for (const p of S.products) if (p.stockOnly && m[p.id]) { const r = m[p.id]; r.soSold = r.sold; r.soOut = r.out; r.sold = 0; r.out = 0; r.so = true; }   // 灯架：照常登记、照常扣本仓；它自己的卖出 / 在店不算进合计（一盏灯按灯罩算，避免重复）
   return m;
 }
 const num = (v, cls = '') => `<td class="n ${v === 0 ? 'zero' : v < 0 ? 'neg' : ''} ${cls}">${v}</td>`;
@@ -321,7 +321,7 @@ function vStock() {
   }
   const vs = viewState(), hs = new Set(vs.hideSeries), hc = new Set(vs.hideCat), catOf = p => p.cat || '';
   const isHid = p => p.active === false || hs.has(p.series) || hc.has(catOf(p));
-  const list = S.products.filter(p => (ed || !isHid(p)) && (!ui.cat || p.cat === ui.cat) && match(p, ui.q) && !(ui.show === 'stock' && m[p.id].wh === 0 && m[p.id].out === 0));
+  const list = S.products.filter(p => (ed || !isHid(p)) && (!ui.cat || p.cat === ui.cat) && match(p, ui.q) && !(ui.show === 'stock' && m[p.id].wh === 0 && m[p.id].out === 0 && !m[p.id].soOut));
   let wh = 0, out = 0, val = 0, costed = 0;
   for (const p of S.products) { if (p.active === false) continue; const r = m[p.id]; wh += r.wh; out += r.out; if (p.cost != null) { val += (r.wh + r.out) * p.cost; costed++; } }
   const nHid = S.products.filter(p => p.active === false && !hs.has(p.series) && !hc.has(catOf(p))).length + [...hs].filter(x => S.products.some(p => p.series === x && !hc.has(catOf(p)))).length + hc.size + S.channels.filter(c => c.active === false).length;
@@ -365,11 +365,11 @@ function vStock() {
       for (const p of psAll) {
         const r = m[p.id], off = p.active === false;
         rows += `<tr class="${off ? 'off' : ''}" ${ui.q ? '' : `data-drop="p:${p.id}" data-dir="v"`}><td class="c1 nm" style="${swatch(p)}" ${ui.q ? '' : `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"`}><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品')}</td>`
-          + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + (p.stockOnly ? `<td class="n ro cumin cumsold so" title="只记库存：卖灯记在灯罩上">—</td>` + cols.map((c, i) => i === 0 ? `<td class="so-note" colspan="${cols.length}">只记库存 · 卖灯记在灯罩上，盘点时直接改本仓</td>` : '').join('') : `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>` + cols.map(c => colCell(p, r, c)).join('')) + `</tr>`;
+          + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + (p.stockOnly ? `<td class="n ro cumin cumsold so" title="灯架自己出库 ${r.soSold || 0} 个，括号 = 不计入卖出合计（卖灯按灯罩算）">${r.soSold ? '(' + r.soSold + ')' : ''}</td>` : `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>`) + cols.map(c => colCell(p, r, c)).join('') + `</tr>`;
         if (ui.open[p.id]) {
           const at = Object.entries(r.ch).filter(e => e[1]).map(([k, v]) => `${esc(C(k)?.name || k)} ${v}`).join('　') || '无';
           const f = (k, l, w, type = 'text') => `<label>${l}<input type="${type}" ${type === 'number' ? 'step="0.01" min="0"' : ''} style="width:${w}px" data-pid="${p.id}" data-f="${k}" value="${esc(p[k] ?? '')}"></label>`;
-          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label><label class="chk" title="比如灯架：只看本仓和进货，不算卖出、不在渠道格里记"><input type="checkbox" data-pid="${p.id}" data-f="stockOnly" ${p.stockOnly ? 'checked' : ''}> 只记库存</label><button class="sm" data-act="hidep" data-id="${p.id}">${p.active === false ? '恢复显示' : '隐藏'}</button></div>
+          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label><label class="chk" title="比如灯架：只看本仓和进货，不算卖出、不在渠道格里记"><input type="checkbox" data-pid="${p.id}" data-f="stockOnly" ${p.stockOnly ? 'checked' : ''}> 不计入卖出合计（灯架等配件：照常登记扣库存）</label><button class="sm" data-act="hidep" data-id="${p.id}">${p.active === false ? '恢复显示' : '隐藏'}</button></div>
             ${ui.gen === p.id ? (() => { const k = skuParts(p.sku) || {}; const opt = (list, cur) => list.map(x => `<option value="${x[0]}" ${x[0] === cur ? 'selected' : ''}>${x[0]} · ${x[1]}</option>`).join('');
               return `<div class="gen" data-pid="${p.id}"><span>款号 = FF + 系列 + 品类 + 颜色 + 序号</span><select id="gser"><option value="">系列</option>${opt(SKU_SER, k.ser)}</select><select id="gcat"><option value="">品类</option>${opt(SKU_CAT, k.cat)}</select><select id="gcol"><option value="">颜色</option>${opt(SKU_COL, k.col)}</select><input id="gnum" type="number" min="1" max="99" placeholder="序号" value="${k.num ? Number(k.num) : ''}" style="width:64px"><b id="gout"></b><i id="gsw"></i><button class="sm" data-act="genok" data-id="${p.id}">用这个款号</button><span class="hint" id="ghint"></span></div>`; })() : ''}
             <div class="cp"><span>各渠道单价</span>${S.channels.filter(c => c.active !== false && c.type !== 'gift' && ((r.cum[c.id] || 0) > 0 || (r.ch[c.id] || 0) !== 0)).map(c => { const o = S.cprice && S.cprice[c.id] && S.cprice[c.id][p.id], d = p.price == null ? '' : Math.round(p.price * rateOf(c) * 100) / 100; const cr = S.crate && S.crate[c.id] && S.crate[c.id][p.id]; return `<label>${esc(c.name)}<input data-cp="${c.id}" data-pid="${p.id}" value="${o != null ? o : cr != null ? Math.round(cr * 100) + '%' : ''}" placeholder="${d}"></label>`; }).join('')}<span class="hint">只列出这个产品进过的店。留空 = 零售价 × 这家店的结算比例（直营就是零售价）；也可以填一口价（如 395）或单独的比例（如 40%）</span></div>
@@ -1468,13 +1468,14 @@ function cellInfo(pid, col) {   // 最下面一行：这一格的明细和最近
   const bar = $('#sbar'), p = P(pid); if (!bar || !p || !col) return;
   const r = compute()[pid], chId = col.startsWith('ch:') || col.startsWith('rt:') ? col.slice(3) : null, c = chId ? C(chId) : null;
   let what = '', nums = '', filt = t => t.pid === pid, tlog = '';
-  if (col === 'wh') { what = '本仓'; nums = `本仓 <b>${r.wh}</b>　累计进货 ${r.in}${p.stockOnly ? '　只记库存（卖灯记在灯罩上）' : '　累计卖出 ' + r.sold}`; filt = t => t.pid === pid && !t.ch; }
+  if (col === 'wh') { what = '本仓'; nums = `本仓 <b>${r.wh}</b>　累计进货 ${r.in}${p.stockOnly ? '　自己出库 ' + (r.soSold || 0) + '（不计入卖出合计）' : '　累计卖出 ' + r.sold}`; filt = t => t.pid === pid && !t.ch; }
   else if (col === 'in') { what = '进货'; nums = `累计进货 <b>${r.in}</b>`; filt = t => t.pid === pid && t.type === 'in'; tlog = 'in'; }
-  else if (col === 'sold') { what = '累计卖出'; nums = `各渠道累计卖出 <b>${r.sold}</b>`; }
+  else if (col === 'sold') { what = '累计卖出'; nums = p.stockOnly ? `灯架自己出库 <b>${r.soSold || 0}</b>　不计入卖出合计（卖灯按灯罩算）` : `各渠道累计卖出 <b>${r.sold}</b>`; }
   else if (col === 'ret') { what = '直营退货'; nums = `累计退货 <b>${r.ret}</b>`; filt = t => t.pid === pid && t.type === 'ret' && !t.ch; tlog = 'ret'; }
   else if (c && col.startsWith('rt:')) { what = c.name + ' 退回'; nums = `累计退回 <b>${r.retc[chId] || 0}</b>　累计发出 ${r.cum[chId] || 0}`; filt = t => t.pid === pid && t.ch === chId; }
   else if (c && c.type === 'consign') { what = c.name + '（寄售）'; nums = `在店 <b>${r.ch[chId] || 0}</b>　累计寄出 ${r.cum[chId] || 0}　已卖 ${r.csold[chId] || 0}`; filt = t => t.pid === pid && t.ch === chId; }
   else if (c) { what = c.name + '（' + CH_TYPES[c.type] + '）'; nums = `累计 <b>${r.cum[chId] || 0}</b>${r.retc[chId] ? '　退回 ' + r.retc[chId] : ''}`; filt = t => t.pid === pid && t.ch === chId; }
+  if (p.stockOnly && c) nums += '　灯架：照常扣库存，不计入卖出合计';
   const recent = S.tx.filter(t => filt(t) && !t.hist).slice(-3).reverse().map(t => `${esc(String(t.date).slice(5))} ${esc(TYPES[t.type]?.l || t.type)} ${t.qty > 0 && t.type === 'adj' ? '+' : ''}${t.qty}${t.by ? ' · ' + esc(t.by) : ''}`).join('；');
   bar.innerHTML = `<b class="sp">${esc(pname(p))}</b><span class="sx">×</span><b>${esc(what)}</b><span class="sn">${nums}</span><span class="sr">${recent ? '最近：' + recent : '还没有新记录（只有旧表导入的数）'}</span>`
     + (col !== 'sold' ? `<button class="link" data-act="golog" data-pid="${pid}" data-ch="${chId || ''}" data-t="${tlog}">看流水 →</button>` : '')
