@@ -697,3 +697,21 @@ tr.grp td.c1 .sacts{background:var(--paper)}
 .wrap.grid thead th.c1:hover .c1rz::after{opacity:1}
 .wrap.grid .c1rz:hover::after,body.rz .wrap.grid .c1rz::after{background:var(--ink);opacity:1}
 body.rz,body.rz *{cursor:col-resize!important;user-select:none}
+
+/* ===== 2026-12-16：出货单直接下载 PDF / Excel；出库结果条；没同步的红条 ===== */
+.pp-party .v{writing-mode:horizontal-tb;text-orientation:mixed;flex-direction:column;gap:.8mm}
+.pp-party .v span{display:block;line-height:1.1}
+.pdfwork{position:fixed;left:-10000px;top:0;width:210mm;background:#fff;z-index:-1;pointer-events:none}
+.pdfwork .pp{box-shadow:none;margin:0}
+.shdone{display:flex;justify-content:space-between;align-items:center;gap:10px 16px;flex-wrap:wrap;margin:12px 0 6px;padding:10px 14px;border:1px solid var(--ink);background:var(--paper);font-size:13px}
+.shdone b{font-weight:600}
+.shdone span{color:var(--mute);font-size:12px}
+.shdone span.neg{color:var(--red)}
+.shdone .btns{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.shdone .btns button.x.mv{float:none;opacity:.6;font-size:16px;padding:0 4px}
+td.shbtns{white-space:nowrap}
+#syncwarn{background:var(--red);color:#fff;padding:7px 16px;font-size:12px;line-height:1.5}
+#syncwarn a{color:#fff;text-decoration:underline;margin-left:10px}
+/* PDF 用：表格不叠线（html2canvas 画合并边框会变粗），线宽和打印一致 */
+.pdfwork .pp table.pp-tb{border-collapse:separate;border-spacing:0;border-top:.4pt solid #161616;border-left:.4pt solid #161616}
+.pdfwork .pp .pp-tb th,.pdfwork .pp .pp-tb td{border-width:0 .4pt .4pt 0}

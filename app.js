@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-15';
+const APP_VERSION = '2026-12-16';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -802,7 +802,7 @@ function shipHTML(s) {
   const person = [t.person, t.phone].filter(Boolean).map(esc).join('　');
   const head = `<div class="pp-hd"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"><small>${SLOGAN[0]}<em>${SLOGAN[1]}</em></small></div><div class="pp-t"><b>出货单</b><span>Packing List</span></div></div><div class="pp-rule"></div>
     <div class="pp-meta"><div class="no"><span class="lab">单号</span><b>${esc(s.no)}</b></div><div><span class="lab">发货日期</span><b>${esc(s.date)}</b></div><div><span class="lab">出货类型</span><b>${esc(CH_TYPES[s.type] || '—')}</b></div><div><span class="lab">寄送方式 / 单号</span><b>${esc([s.via, s.track].filter(Boolean).join(' ') || '—')}</b></div></div>
-    <div class="pp-party"><div><div class="v">发货</div><div class="c"><b>${esc(f.brand)}</b><span class="ln">${esc(f.company)}</span><i class="ad">${esc(f.addr)}</i><i class="ln">${esc(f.mail)}</i></div></div><div><div class="v">收货</div><div class="c"><b>${esc(t.org || '—')}</b>${person ? `<span class="ln">${person}</span>` : ''}<i class="ad">${esc(t.addr)}</i></div></div></div>`;
+    <div class="pp-party"><div><div class="v"><span>发</span><span>货</span></div><div class="c"><b>${esc(f.brand)}</b><span class="ln">${esc(f.company)}</span><i class="ad">${esc(f.addr)}</i><i class="ln">${esc(f.mail)}</i></div></div><div><div class="v"><span>收</span><span>货</span></div><div class="c"><b>${esc(t.org || '—')}</b>${person ? `<span class="ln">${person}</span>` : ''}<i class="ad">${esc(t.addr)}</i></div></div></div>`;
   const cont = `<div class="pp-hd sm"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"></div><div class="pp-t"><b>出货单</b><span>${esc(s.no)}　续</span></div></div><div class="pp-rule"></div>`;
   const row = (l, i) => `<tr><td class="i">${i}</td><td class="nm"><span class="sw" style="${l.color ? 'background:' + l.color : ''}"></span>${esc(l.name)}</td><td class="code">${esc(l.sku || '—')}</td><td class="bc">${esc(l.barcode)}</td><td class="r">${fmt0(l.price)}</td><td class="q">${l.qty}</td><td class="nt">${l.sample ? '含样品 ' + l.sample : ''}</td></tr>`;
   const cols = '<colgroup><col style="width:8mm"><col><col style="width:30mm"><col style="width:35mm"><col style="width:18mm"><col style="width:13mm"><col style="width:22mm"></colgroup>';
@@ -834,6 +834,133 @@ window.addEventListener('beforeprint', () => {
   el.innerHTML = shipHTML(shipFromDraft()); document.body.classList.add('pship');
 });
 window.addEventListener('afterprint', () => document.body.classList.remove('pship'));
+/* ---------- 出货单下载：PDF / Excel（库放在 assets 里，第一次用到时才加载） ---------- */
+const LIBS = {};
+function loadLib(src, ready) {
+  if (ready()) return Promise.resolve();
+  return LIBS[src] || (LIBS[src] = new Promise((ok, no) => { const el = document.createElement('script'); el.src = src + '?v=' + APP_VERSION; el.onload = ok; el.onerror = () => { delete LIBS[src]; el.remove(); no(new Error('没加载到 ' + src.split('/').pop() + '，请确认 assets 文件夹已上传')); }; document.head.appendChild(el); }));
+}
+const shipName = s => `${s.date}-出货单-${s.chName || ''}-${s.no}`;
+function saveBlob(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 3000); }
+const waitImgs = el => Promise.all([...el.querySelectorAll('img')].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+/* PDF：把和预览、打印同一份 A4 版式逐页画下来，直接存成 PDF，不弹打印窗口 */
+async function shipPDF(s) {
+  await Promise.all([loadLib('assets/html2canvas.min.js', () => window.html2canvas), loadLib('assets/jspdf.umd.min.js', () => window.jspdf)]);
+  const box = document.createElement('div'); box.className = 'pdfwork'; box.innerHTML = shipHTML(s); document.body.appendChild(box);
+  try {
+    const lg = await logoPNG(); if (lg) box.querySelectorAll('.pp-logo img').forEach(i => { i.src = lg.data; });   // SVG logo 直接画会变黑块，先转 PNG
+    await waitImgs(box); if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait', compress: true });
+    const pages = [...box.querySelectorAll('.pp')];
+    for (let i = 0; i < pages.length; i++) {
+      const cv = await window.html2canvas(pages[i], { scale: 2.5, backgroundColor: '#ffffff', logging: false, useCORS: true });
+      if (i) pdf.addPage('a4', 'portrait');
+      pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+    }
+    pdf.setProperties({ title: shipName(s), author: (s.from || shipFrom()).brand, creator: 'FORPHOR ERP' });
+    saveBlob(shipName(s) + '.pdf', pdf.output('blob'));
+  } finally { box.remove(); }
+}
+/* logo 转成 PNG 放进 Excel */
+function logoPNG() {
+  return new Promise(ok => { const img = new Image(); img.onload = () => { const W = 700, H = Math.round(W * 36.91 / 233.44), cv = document.createElement('canvas'); cv.width = W; cv.height = H; cv.getContext('2d').drawImage(img, 0, 0, W, H); try { ok({ data: cv.toDataURL('image/png'), w: W, h: H }); } catch (e) { ok(null); } }; img.onerror = () => ok(null); img.src = 'assets/logo-en.svg'; });
+}
+/* Excel：和 PDF 同一套版式（抬头、单号、发 / 收货、明细、合计、签收栏），A4 打印；也能再导回出货页 */
+async function shipXLSX(s) {
+  await loadLib('assets/exceljs.min.js', () => window.ExcelJS);
+  const f = s.from || shipFrom(), t = s.to || {}, n = s.lines.length, pcs = s.lines.reduce((a, l) => a + l.qty, 0), tot = s.lines.reduce((a, l) => a + (l.price != null ? l.price * l.qty : 0), 0);
+  const INK = 'FF161616', MUTE = 'FF6F6A60', DARK = 'FF3A3833', GROUND = 'FFE8E4DA', FONT = 'PingFang SC';
+  const wb = new window.ExcelJS.Workbook(); wb.creator = f.brand; wb.created = new Date();
+  const ws = wb.addWorksheet('出货单', { views: [{ showGridLines: false }], pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.55, right: 0.55, top: 0.55, bottom: 0.75, header: 0.3, footer: 0.35 } } });
+  ws.headerFooter.oddFooter = `&L&8${f.brand}　forphor.com&R&8${s.no}　第 &P / &N 页`;
+  ws.columns = [5, 34, 13, 4, 17, 10, 8, 13].map(width => ({ width }));   // 序 品名 款号(C:D) 条码 零售价 数量 备注；D 窄列 = 「收货」竖条
+  const side = st => ({ style: st, color: { argb: INK } });
+  const cell = (ref, v, o = {}) => { const c = ws.getCell(ref); if (v !== undefined) c.value = v; c.font = Object.assign({ name: FONT, size: 9, color: { argb: INK } }, o.font || {}); c.alignment = Object.assign({ vertical: 'middle' }, o.al || {}); if (o.fill) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: o.fill } }; if (o.fmt) c.numFmt = o.fmt; return c; };
+  const span = (range, v, o) => { ws.mergeCells(range); return cell(range.split(':')[0], v, o); };
+  const cols = 'ABCDEFGH'.split('');
+  const line = (r, from, to, where, st = 'thin') => { for (let i = cols.indexOf(from); i <= cols.indexOf(to); i++) { const c = ws.getCell(cols[i] + r); c.border = Object.assign({}, c.border, { [where]: side(st) }); } };
+  const vline = (col, r1, r2, where = 'left', st = 'thin') => { for (let r = r1; r <= r2; r++) { const c = ws.getCell(col + r); c.border = Object.assign({}, c.border, { [where]: side(st) }); } };
+  const H = (r, h) => { ws.getRow(r).height = h; };
+  // 抬头
+  H(1, 30); H(2, 12); H(3, 14); H(4, 5);
+  const logo = await logoPNG();
+  if (logo) ws.addImage(wb.addImage({ base64: logo.data, extension: 'png' }), { tl: { col: 0.05, row: 0.35 }, ext: { width: 166, height: Math.round(166 * logo.h / logo.w) } });
+  else span('A1:C1', f.brand, { font: { size: 16, bold: true } });
+  span('F1:H1', '出货单', { font: { size: 20, bold: true }, al: { horizontal: 'right', vertical: 'bottom' } });
+  span('F2:H2', 'Packing List', { font: { size: 7, color: { argb: MUTE } }, al: { horizontal: 'right', vertical: 'top' } });
+  span('A3:E3', `${SLOGAN[0]}　${SLOGAN[1]}`, { font: { size: 7, color: { argb: MUTE } } });
+  line(4, 'A', 'H', 'bottom', 'medium');
+  // 单号 / 日期 / 类型 / 寄送
+  H(5, 14); H(6, 22);
+  const lab = { font: { size: 6.5, color: { argb: MUTE } }, al: { vertical: 'bottom' } }, val = { font: { size: 10 } };
+  span('A5:B5', '单号', lab); span('C5:D5', '发货日期', lab); cell('E5', '出货类型', lab); span('F5:H5', '寄送方式 / 单号', lab);
+  span('A6:B6', s.no, { font: { size: 12, bold: true } }); span('C6:D6', s.date, val); cell('E6', CH_TYPES[s.type] || '—', val); span('F6:H6', [s.via, s.track].filter(Boolean).join(' ') || '—', val);
+  for (const c of ['C', 'E', 'F']) vline(c, 5, 6); line(6, 'A', 'H', 'bottom');
+  // 发货 / 收货
+  for (let r = 7; r <= 10; r++) H(r, r === 7 ? 20 : 16);
+  const v = { font: { size: 9, bold: true }, al: { horizontal: 'center', vertical: 'middle', wrapText: true }, fill: GROUND };
+  span('A7:A10', '发\n货', v); span('D7:D10', '收\n货', v);
+  span('B7:C7', f.brand, { font: { size: 10.5, bold: true }, al: { indent: 1 } }); span('B8:C8', f.company, { font: { size: 8.5 }, al: { indent: 1 } });
+  span('B9:C9', f.addr, { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1, shrinkToFit: true } }); span('B10:C10', f.mail, { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1 } });
+  span('E7:H7', t.org || '—', { font: { size: 10.5, bold: true }, al: { indent: 1 } }); span('E8:H8', [t.person, t.phone].filter(Boolean).join('　'), { font: { size: 8.5 }, al: { indent: 1 } });
+  span('E9:H10', t.addr || '', { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1, vertical: 'top', wrapText: true } });
+  vline('B', 7, 10); vline('D', 7, 10); vline('E', 7, 10); line(10, 'A', 'H', 'bottom');
+  // 明细
+  H(11, 16); const r0 = 12; H(r0, 22);
+  const th = { font: { size: 8, bold: true }, fill: GROUND };
+  cell('A' + r0, '序', Object.assign({}, th, { al: { horizontal: 'center' } })); cell('B' + r0, '品名', Object.assign({}, th, { al: { indent: 1 } })); span(`C${r0}:D${r0}`, '款号', Object.assign({}, th, { al: { indent: 1 } }));
+  cell('E' + r0, '条码', Object.assign({}, th, { al: { indent: 1 } })); cell('F' + r0, '零售价', Object.assign({}, th, { al: { horizontal: 'right', indent: 1 } })); cell('G' + r0, '数量', Object.assign({}, th, { al: { horizontal: 'right', indent: 1 } })); cell('H' + r0, '备注', Object.assign({}, th, { al: { indent: 1 } }));
+  let r = r0;
+  s.lines.forEach((l, i) => {
+    r++; H(r, 23);
+    cell('A' + r, i + 1, { font: { size: 8.6 }, al: { horizontal: 'center' } });
+    const hex = /^#[0-9a-f]{6}$/i.test(l.color || '') ? 'FF' + l.color.slice(1).toUpperCase() : null;
+    cell('B' + r, hex ? { richText: [{ text: '■ ', font: { name: FONT, size: 9, color: { argb: hex } } }, { text: l.name, font: { name: FONT, size: 8.6, color: { argb: INK } } }] } : l.name, { font: { size: 8.6 }, al: { indent: 1 } });
+    span(`C${r}:D${r}`, l.sku || '—', { font: { size: 8 }, al: { indent: 1 } });
+    cell('E' + r, l.barcode || '', { font: { size: 7.6, color: { argb: DARK } }, al: { indent: 1 } });
+    cell('F' + r, l.price != null ? l.price : '', { font: { size: 8.6 }, al: { horizontal: 'right', indent: 1 }, fmt: '#,##0.##' });
+    cell('G' + r, l.qty, { font: { size: 11, bold: true }, al: { horizontal: 'right', indent: 1 } });
+    cell('H' + r, l.sample ? '含样品 ' + l.sample : '', { font: { size: 7.6, color: { argb: MUTE } }, al: { indent: 1 } });
+  });
+  r++; H(r, 26); const rt = r;
+  const tf = { font: { size: 9, bold: true }, fill: GROUND };
+  cell('A' + r, '', tf); cell('B' + r, '合计', Object.assign({}, tf, { al: { indent: 1 } }));
+  span(`C${r}:E${r}`, `${n} 款　${pcs} 件`, Object.assign({}, tf, { al: { indent: 1 } }));
+  span(`F${r}:G${r}`, `¥ ${fmt0(tot)}`, Object.assign({}, tf, { al: { horizontal: 'right', indent: 1 } }));
+  cell('H' + r, '零售总额', Object.assign({}, tf, { font: { size: 8, bold: true, color: { argb: MUTE } }, al: { indent: 1 } }));
+  for (let y = r0; y <= rt; y++) { line(y, 'A', 'H', 'top'); line(y, 'A', 'H', 'bottom'); for (const c of ['A', 'B', 'C', 'E', 'F', 'G', 'H']) vline(c, y, y); vline('H', y, y, 'right'); }
+  // 备注、签收
+  r += 2; H(r - 1, 18); H(r, 30);
+  span(`A${r}:H${r}`, s.type === 'consign' ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : '收货请当面核对数量，如有差异请尽快联系我们。', { font: { size: 7.6, color: { argb: DARK } }, al: { indent: 1, wrapText: true } });
+  vline('A', r, r, 'left', 'medium');
+  r += 2; H(r - 1, 10); H(r, 14); H(r + 1, 34);
+  span(`A${r}:B${r}`, '发货人', lab); span(`C${r}:E${r}`, '收货人签字', lab); span(`F${r}:H${r}`, '签收日期', lab);
+  span(`A${r + 1}:B${r + 1}`, s.by || '', { font: { size: 10.5 }, al: { vertical: 'top' } }); span(`C${r + 1}:E${r + 1}`, ''); span(`F${r + 1}:H${r + 1}`, '');
+  line(r, 'A', 'H', 'top'); line(r + 1, 'A', 'H', 'bottom'); vline('C', r, r + 1); vline('F', r, r + 1);
+  ws.pageSetup.printArea = `A1:H${r + 1}`; ws.pageSetup.printTitlesRow = `${r0}:${r0}`;
+  const buf = await wb.xlsx.writeBuffer();
+  saveBlob(shipName(s) + '.xlsx', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+}
+function shipDownload(btn, s, kind) {
+  const t0 = btn.textContent; btn.disabled = true; btn.textContent = '生成中…';
+  (kind === 'pdf' ? shipPDF(s) : shipXLSX(s)).then(() => toast(`已下载 ${shipName(s)}.${kind === 'pdf' ? 'pdf' : 'xlsx'}`)).catch(e => toast('下载没成功：' + (e && e.message || e))).finally(() => { btn.disabled = false; btn.textContent = t0; });
+}
+/* 读「和 PDF 同款」的 Excel 上方的单号、日期、收货方等：标签在上、值在下一格；收货方在「收货」右边 */
+function shipMeta(rows) {
+  const clean = x => String(x ?? '').replace(/\s/g, ''), find = lab => { for (let r = 0; r < rows.length; r++) { const c = rows[r].findIndex(x => clean(x) === lab); if (c >= 0) return [r, c]; } return null; };
+  const below = lab => { const p = find(lab); return p ? String((rows[p[0] + 1] || [])[p[1]] ?? '').trim() : ''; };
+  const right = lab => { const p = find(lab); if (!p) return ''; const x = rows[p[0]].slice(p[1] + 1).find(y => String(y).trim()); return String(x ?? '').trim(); };
+  const m = { no: below('单号'), date: below('发货日期'), org: right('收货'), by: below('发货人') };
+  const vt = below('寄送方式/单号'); if (vt && vt !== '—') { const [via, ...tr] = vt.split(/\s+/); m.via = via; m.track = tr.join(' '); }
+  return m;
+}
+function shipDoneHTML(s) {
+  const pcs = s.lines.reduce((a, l) => a + l.qty, 0), what = s.type === 'consign' ? `${s.chName} 在店 +${pcs}` : s.type === 'gift' ? `赠送 +${pcs}` : `${s.chName} 卖出 +${pcs}`;
+  const sync = !CLOUD ? '' : (!Cloud.ready() || Cloud.err) ? `<span class="neg">但还没传到 GitHub（${esc(Cloud.err || '没连接')}），另一台电脑暂时看不到</span>` : '<span>已存进 GitHub 数据，另一台电脑刷新就能看到</span>';
+  return `<div class="shdone"><div><b>✓ ${esc(s.no)} 已出库</b>　库存页已自动同步：本仓 −${pcs}，${esc(what)}，不用再录一遍。　${sync}</div>
+    <div class="btns"><button class="primary" data-act="shpdf" data-id="${s.id}">下载 PDF</button><button data-act="shxls" data-id="${s.id}">下载 Excel</button><button data-act="shprint" data-id="${s.id}">打印</button><button class="link" data-act="gostock">看库存 →</button><button class="x mv" data-act="shdone" title="关掉">×</button></div></div>`;
+}
+
 const SH_CSV = ['出货单号', '日期', '店铺', '类型', '产品编号', '款号', '品名', '条码', '零售价', '数量', '其中样品', '寄送方式', '快递单号', '发货人'];
 function shipCSV(s) {
   const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
@@ -873,16 +1000,17 @@ function vShip() {
     }
   }
   const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr><td><b>${esc(s.no)}</b></td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
-    <td><button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shcsv" data-id="${s.id}">CSV</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
-  return `<p class="note">① 选店铺　② 填出货数量　③ 点「出库并打印」：库存自动扣减，同时出一张 A4 出货单，可以直接打印，或在打印窗口里选「存储为 PDF」。发错了在最下面的出货记录里撤销整单。</p>
+    <td class="shbtns"><button class="sm" data-act="shpdf" data-id="${s.id}">PDF</button> <button class="sm" data-act="shxls" data-id="${s.id}">Excel</button> <button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
+  const done = ui.shDone && ships().find(x => x.id === ui.shDone);
+  return `${done ? shipDoneHTML(done) : ''}<p class="note">① 选店铺　② 填出货数量　③ 点「出库」：库存页自动扣减，不用再录一遍；然后下载 PDF 或 Excel 出货单。出货记录存在 GitHub 数据里，两台电脑都能看到、都能下载。发错了在最下面撤销整单。</p>
   <div class="ship"><div class="shl">
     <div class="shsec"><h3>店铺</h3><div class="chipset">${chips}</div><p class="hint">${c ? SHIP_HINT[c.type] || '' : '选一家店，收货信息会自动带出来。'}</p></div>
     <div class="shsec"><h3>收货信息<span class="hint">第一次填好，下次选这家店会自动带出</span></h3><div class="shf">${toF('org', '收货方', 'w2')}${toF('person', '收件人')}${toF('phone', '电话')}${toF('addr', '地址', 'w4')}</div></div>
     <div class="shsec"><h3>寄送</h3><div class="shf"><label>发货日期<input type="date" id="shdate" value="${esc(d.date)}"></label><label>寄送方式<select id="shvia">${SHIP_VIA.map(x => `<option ${x === d.via ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label id="shtrackl" ${d.via === '邮寄' ? '' : 'hidden'}>快递单号<input id="shtrack" value="${esc(d.track)}" placeholder="发出后再填也可以"></label><label>发货人<select id="shby">${[...new Set([...USERS, d.by].filter(Boolean))].map(u => `<option ${u === d.by ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label></div></div>
     <div class="shsec"><h3>产品<input type="search" id="shfind" placeholder="搜索名称 / 款号 / 条码" value="${esc(d.find)}"></h3>
       <div class="wrap shlist"><table><thead><tr><th>产品</th><th>款号</th><th class="n">本仓</th><th>出货数量</th><th>其中样品</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">没有符合的产品</td></tr>'}</tbody></table></div></div>
-    <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span><button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库并打印</button><p class="msg" id="shmsg2"></p></div>
-    <div class="tools"><button data-act="shfile">导入出货单 CSV</button><input type="file" id="shfile" accept=".csv,.xlsx,.xls,text/csv" hidden><span class="hint">在 Excel 里做好的出货单也可以导进来，核对后再点「出库并打印」。</span></div><p class="msg" id="shmsg"></p>
+    <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span><button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库</button><p class="msg" id="shmsg2"></p></div>
+    <div class="tools"><button data-act="shfile">导入出货单 Excel / CSV</button><input type="file" id="shfile" accept=".csv,.xlsx,.xls,text/csv" hidden><span class="hint">下载的 Excel 出货单、或自己在 Excel 里做的单子都能导进来，核对后再点「出库」。</span></div><p class="msg" id="shmsg"></p>
   </div>
   <div class="shr"><p class="hint">打印预览（A4）</p><div class="shprev" id="shprev">${shipHTML(shipFromDraft())}</div></div></div>
   <h3 class="sub">出货记录</h3>
@@ -910,9 +1038,8 @@ function shipGo(btn) {
   c.ship = Object.assign({}, c.ship, { via: s.via });
   for (const l of s.lines) S.tx.push({ id: uid(), date: s.date, pid: l.pid, type, ch: c.id, qty: l.qty, by: user, note: '出货 ' + s.no + (l.sample ? '（含样品 ' + l.sample + '）' : ''), ship: id });
   ships().push(s); save();
-  ui.sh = newDraft(); saveDraft(); render();
-  toast(`${s.no} 已出库：${s.lines.length} 款 ${s.lines.reduce((a, l) => a + l.qty, 0)} 件`);
-  printShip(s);
+  ui.sh = newDraft(); saveDraft(); ui.shDone = id; render(); scrollTo(0, 0);
+  toast(`${s.no} 已出库：${s.lines.length} 款 ${s.lines.reduce((a, l) => a + l.qty, 0)} 件，库存页已同步`);
 }
 
 /* 导入出货单 CSV / Excel：读进来先填到出货页，核对后再出库 */
@@ -963,7 +1090,7 @@ function shipImport(rows, src) {
   if (!body.length) { say('文件里没有数量大于 0 的行。'); return; }
   const nos = [...new Set(body.map(r => v(r, 'no')).filter(Boolean))];
   if (nos.length > 1) { say(`这个文件里有 ${nos.length} 张出货单（${nos.join('、')}），一次只能导入一张。`); return; }
-  const no = nos[0] || '';
+  const meta = shipMeta(rows), no = nos[0] || meta.no || '';
   if (no && ships().some(s => s.no === no)) { say(`${no} 已经出库过了，不会重复导入。`); return; }
   const lines = {}, miss = [];
   for (const r of body) {
@@ -971,12 +1098,12 @@ function shipImport(rows, src) {
     if (!p) { miss.push(v(r, 'name') || v(r, 'sku') || v(r, 'bc') || '（空行）'); continue; }
     const L = lines[p.id] || (lines[p.id] = { q: 0, s: 0 }), rs = /含\s*(\d+)\s*件?\s*样品/.exec(v(r, 'rm')); L.q += toNum(v(r, 'qty')) || 0; L.s += toNum(v(r, 'smp')) || (rs ? Number(rs[1]) : 0);
   }
-  const first = body[0], chv = v(first, 'ch');
-  const ch = chv ? (S.channels.find(c => c.name === chv) || S.channels.find(c => chv.includes(c.name) || c.name.includes(chv))) : null;
-  ui.sh = Object.assign(newDraft(), { ch: ch ? ch.id : '', date: normDate(v(first, 'date')) || today(), via: normVia(v(first, 'via')) || ((ch && ch.ship && ch.ship.via) || '邮寄'), track: v(first, 'track'), by: v(first, 'by') || shipFrom().by, lines, no });
+  const first = body[0], chv = v(first, 'ch') || meta.org || '';
+  const ch = chv ? (S.channels.find(c => c.name === chv) || S.channels.find(c => c.ship && c.ship.org === chv) || S.channels.find(c => chv.includes(c.name) || c.name.includes(chv))) : null;
+  ui.sh = Object.assign(newDraft(), { ch: ch ? ch.id : '', date: normDate(v(first, 'date') || meta.date) || today(), via: normVia(v(first, 'via') || meta.via) || ((ch && ch.ship && ch.ship.via) || '邮寄'), track: v(first, 'track') || meta.track || '', by: v(first, 'by') || meta.by || shipFrom().by, lines, no });
   saveDraft(); render();
   const n = Object.keys(lines).length, pcs = Object.values(lines).reduce((a, l) => a + l.q, 0), el = $('#shmsg');
-  if (el) { el.classList.toggle('ok', !miss.length && !!ch); el.textContent = `已读入 ${src}：${n} 款 ${pcs} 件。${ch ? '' : (chv ? `店铺「${chv}」没对上，` : '') + '请先选店铺。'}${miss.length ? `有 ${miss.length} 行没对上产品（${miss.slice(0, 5).join('、')}${miss.length > 5 ? '…' : ''}），请在列表里手动填。` : ''}核对右边的出货单，没问题点「出库并打印」。` }
+  if (el) { el.classList.toggle('ok', !miss.length && !!ch); el.textContent = `已读入 ${src}：${n} 款 ${pcs} 件。${ch ? '' : (chv ? `店铺「${chv}」没对上，` : '') + '请先选店铺。'}${miss.length ? `有 ${miss.length} 行没对上产品（${miss.slice(0, 5).join('、')}${miss.length > 5 ? '…' : ''}），请在列表里手动填。` : ''}核对右边的出货单，没问题点「出库」。` }
 }
 function shipFile(f) {
   const say = t => { const el = $('#shmsg'); if (el) el.textContent = t; };
@@ -1071,6 +1198,8 @@ function syncStatus() {
   if (!CLOUD) return;
   el.classList.toggle('neg', !!Cloud.err);
   setTimeout(() => { el.title = el.textContent; });
+  let w = $('#syncwarn'); const bad = !Cloud.ready() || !!Cloud.err;
+  if (bad) { if (!w) { w = document.createElement('div'); w.id = 'syncwarn'; const mn = document.querySelector('main'); if (mn) mn.insertBefore(w, mn.firstChild); } w.innerHTML = `⚠ 这台电脑的改动还没传到 GitHub${Cloud.err ? '：' + esc(Cloud.err) : '（还没连接）'}。现在录的库存和出货单只存在这台电脑上，另一台电脑看不到。<a href="#settings">去「设置」看看 →</a>`; } else if (w) w.remove();
   el.textContent = !Cloud.ready() ? '还没连接 GitHub，请到「设置」'
     : Cloud.err ? Cloud.err + (Cloud.dirty ? '。修改先存在本机，会自动重试' : '')
     : Cloud.missing ? '仓库里还没有数据'
@@ -1334,8 +1463,10 @@ document.addEventListener('click', e => {
   else if (a === 'shclear') { if (!Object.keys(ui.sh.lines).length || twoStep(b, 'shclear', '确认清空')) { const ch = ui.sh.ch; ui.sh = newDraft(); ui.sh.ch = ch; saveDraft(); render(); } }
   else if (a === 'shfile') $('#shfile').click();
   else if (a === 'shprint') { const s = ships().find(x => x.id === id); if (s) printShip(s); }
-  else if (a === 'shcsv') { const s = ships().find(x => x.id === id); if (s) download(`${s.date}-出货单-${s.chName}-${s.no}.csv`, shipCSV(s), 'text/csv'); }
-  else if (a === 'shundo') { if (twoStep(b, 'shundo' + id, '确认撤销，货退回本仓')) { S.tx = S.tx.filter(t => t.ship !== id); S.ships = ships().filter(x => x.id !== id); save(); render(); toast('已撤销这张出货单'); } }
+  else if (a === 'shpdf' || a === 'shxls') { const s = ships().find(x => x.id === id); if (s) shipDownload(b, s, a === 'shpdf' ? 'pdf' : 'xlsx'); }
+  else if (a === 'shdone') { ui.shDone = null; render(); }
+  else if (a === 'gostock') { location.hash = '#stock'; }
+  else if (a === 'shundo') { if (twoStep(b, 'shundo' + id, '确认撤销，货退回本仓')) { S.tx = S.tx.filter(t => t.ship !== id); S.ships = ships().filter(x => x.id !== id); if (ui.shDone === id) ui.shDone = null; save(); render(); toast('已撤销这张出货单'); } }
   else if (a === 'export') download(today() + '-forphor-erp-备份.json', JSON.stringify(S), 'application/json');
   else if (a === 'import') { if (!CLOUD || twoStep(b, 'import', '确认：用备份覆盖线上数据')) $('#file').click(); }
   else if (a === 'cconnect') {
