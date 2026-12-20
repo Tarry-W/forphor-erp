@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-18';
+const APP_VERSION = '2026-12-20';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -340,8 +340,8 @@ function vStock() {
   const vs = viewState(), hs = new Set(vs.hideSeries), hc = new Set(vs.hideCat), catOf = p => p.cat || '';
   const isHid = p => p.active === false || hs.has(p.series) || hc.has(catOf(p));
   const list = S.products.filter(p => (ed || !isHid(p)) && (!ui.cat || p.cat === ui.cat) && match(p, ui.q) && !(ui.show === 'stock' && m[p.id].wh === 0 && m[p.id].out === 0 && !m[p.id].soOut));
-  let wh = 0, out = 0, val = 0, costed = 0;
-  for (const p of S.products) { if (p.active === false) continue; const r = m[p.id]; wh += r.wh; out += r.out; if (p.cost != null) { val += (r.wh + r.out) * p.cost; costed++; } }
+  let wh = 0, out = 0, val = 0, retail = 0, noCost = 0, noPrice = 0;
+  for (const p of S.products) { if (p.active === false) continue; const r = m[p.id], q = r.wh + (r.so ? r.soOut || 0 : r.out); wh += r.wh; out += r.out; if (q <= 0) continue; if (p.cost != null) val += q * p.cost; else noCost++; if (p.price != null) retail += q * p.price; else noPrice++; }
   const nHid = S.products.filter(p => p.active === false && !hs.has(p.series) && !hc.has(catOf(p))).length + [...hs].filter(x => S.products.some(p => p.series === x && !hc.has(catOf(p)))).length + hc.size + S.channels.filter(c => c.active === false).length;
   const catsAll = [...vs.catOrder.filter(c => S.products.some(p => catOf(p) === c)), ...new Set(S.products.map(catOf).filter(c => !vs.catOrder.includes(c)))];
   const cats = catsAll.filter(c => list.some(p => catOf(p) === c)), visCats = cats.filter(c => !hc.has(c));
@@ -374,7 +374,7 @@ function vStock() {
     const cpsAll = list.filter(p => catOf(p) === cat), chid = hc.has(cat), cclosed = chid || (ui.cclosed[cat] && !ui.q);
     const sers = [...groups(cpsAll).keys()], visSers = sers.filter(s => !hs.has(s));
     const cctl = ed ? `<span class="sacts">${chid ? '' : `${ui.q ? '' : `<button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="-1" title="上移这个分类" ${visCats[0] === cat ? 'disabled' : ''}>↑</button><button class="x mv" data-act="cmove" data-k="${esc(cat)}" data-d="1" title="下移这个分类" ${visCats[visCats.length - 1] === cat ? 'disabled' : ''}>↓</button>`}<button class="x add" data-act="addto" data-k="${esc('cat:' + cat)}" title="在 ${esc(cat || '未分类')} 里加一个新品类">＋品类</button>`}${eyeBtn('hidecat', `data-k="${esc(cat)}"`, chid, '整个分类')}</span>` : '';
-    rows += `<tr class="catrow ${chid ? 'off' : ''}" data-act="cfold" data-k="${esc(cat)}"><td class="c1" title="${esc(cat || '未分类')}"><b class="tw">${cclosed ? '▸' : '▾'}</b>${esc(cat || '未分类')}${cctl}</td>${sumCells(chid ? cpsAll : cpsAll.filter(p => !isHid(p)))}</tr>`;
+    rows += `<tr class="catrow ${chid ? 'off' : ''}" data-act="cfold" data-k="${esc(cat)}" ${!ui.q && !chid ? `draggable="true" data-drag="k:${esc(cat)}" data-drop="k:${esc(cat)}" data-dir="v" title="按住可以上下拖动，调整分类顺序；把品类拖到这一行，就换到这个分类"` : ''}><td class="c1" title="${esc(cat || '未分类')}"><b class="tw">${cclosed ? '▸' : '▾'}</b>${esc(cat || '未分类')}${cctl}</td>${sumCells(chid ? cpsAll : cpsAll.filter(p => !isHid(p)))}</tr>`;
     if (!cclosed) for (const [series, psAll] of groups(cpsAll)) {
       const shid = hs.has(series), closed = shid || (ui.closed[cat + '|' + series] && !ui.q);
       const sctl = ed ? `<span class="sacts">${shid ? '' : `${ui.q ? '' : `<button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="-1" title="上移这个品类" ${visSers[0] === series ? 'disabled' : ''}>↑</button><button class="x mv" data-act="smove" data-k="${esc(series)}" data-c="${esc(cat)}" data-d="1" title="下移这个品类" ${visSers[visSers.length - 1] === series ? 'disabled' : ''}>↓</button>`}<button class="x add" data-act="addto" data-k="${esc(cat + '|' + series)}" title="在 ${esc(series)} 里加一个新颜色 / 花纹">＋颜色</button>`}${eyeBtn('hides', `data-k="${esc(series)}"`, shid, '整个品类')}</span>` : '';
@@ -420,7 +420,7 @@ function vStock() {
     ${ed ? `<button class="primary" data-act="edit">完成整理</button><span class="edhint">浅色 = 已隐藏，点眼睛恢复；点表头名字改简称</span><button data-act="vis" title="按 分类 → 品类 → 产品 一次勾选">批量勾选</button>`
       : `<button data-act="edit" title="隐藏 / 恢复、加新颜色 / 品类 / 渠道、排序、改表头简称">整理${nHid ? `<span class="badge">${nHid} 项隐藏</span>` : ''}</button>`}
     <button class="help" title="${esc(HELP)}">?</button>
-    <span class="tot">本仓 <b>${wh}</b>　在店 <b>${out}</b>　进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b>${costed ? `　库存金额 <b>${money(val)}</b>` : ''}</span></div>
+    <span class="tot">本仓 <b>${wh}</b>　在店 <b>${out}</b>　进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b><span class="val" title="按本仓 + 寄售在店的数量算（灯架也算）。成本 = 成本价 × 数量${noCost ? `，有 ${noCost} 个有库存的产品还没填成本，没算进去` : ''}；货值 = 零售价 × 数量${noPrice ? `，有 ${noPrice} 个没填售价，没算进去` : ''}。">　成本 <b>${val ? money(val) : '未填'}</b>　货值 <b>${money(retail)}</b>${noCost ? '<i>*</i>' : ''}</span></span></div>
   <div class="wrap grid ${ed ? 'editing' : ''}" style="--c1w:${C1W}px"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">没有符合的产品</td></tr>`}</tbody></table></div>
   <div id="sbar" class="sbar"><span class="hint">鼠标停在格子上，这里显示明细和最近记录。回车存好并跳到下一行，Tab 跳到右边。</span></div><datalist id="serlist">${[...new Set(S.products.map(p => p.series))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 }
@@ -1146,12 +1146,12 @@ function vProducts() {
   const used = new Set(S.tx.map(t => t.pid));
   const list = S.products.filter(p => match(p, ui.pq) && (ui.pf === 'note' ? p.note : ui.pf === 'cost' ? p.cost == null : ui.pf === 'bar' ? !p.barcode : true));
   const f = (p, k, cls = '', type = 'text') => `<td class="ed"><input class="${cls}" type="${type}" ${type === 'number' ? 'step="0.01" min="0" inputmode="decimal"' : ''} data-pid="${p.id}" data-f="${k}" value="${esc(p[k] ?? '')}"></td>`;
-  const rows = list.map(p => `<tr>${f(p, 'series')}${f(p, 'name')}<td class="ed wide"><input data-pid="${p.id}" data-f="en" value="${esc(p.en ?? '')}"></td>${f(p, 'sku')}${f(p, 'barcode')}${f(p, 'cost', 'num', 'number')}${f(p, 'price', 'num', 'number')}<td class="ed wide"><input data-pid="${p.id}" data-f="note" value="${esc(p.note ?? '')}" title="${esc(p.note ?? '')}"></td><td><input type="checkbox" data-pid="${p.id}" data-f="active" ${p.active !== false ? 'checked' : ''}></td><td>${used.has(p.id) ? '' : `<button class="sm" data-act="delp" data-id="${p.id}">删除</button>`}</td></tr>`).join('');
+  const rows = list.map(p => `<tr class="${ui.npnew === p.id ? 'newrow' : ''}">${f(p, 'series').replace('data-f="series"', 'data-f="series" list="serlist2"')}<td class="ed"><select data-pid="${p.id}" data-f="cat">${[...new Set([...CATS4, p.cat || ''])].map(c => `<option value="${esc(c)}" ${c === (p.cat || '') ? 'selected' : ''}>${esc(c || '未分类')}</option>`).join('')}</select></td>${f(p, 'name')}<td class="ed wide"><input data-pid="${p.id}" data-f="en" value="${esc(p.en ?? '')}"></td>${f(p, 'sku')}${f(p, 'barcode')}${f(p, 'cost', 'num', 'number')}${f(p, 'price', 'num', 'number')}<td class="ed wide"><input data-pid="${p.id}" data-f="note" value="${esc(p.note ?? '')}" title="${esc(p.note ?? '')}"></td><td><input type="checkbox" data-pid="${p.id}" data-f="active" ${p.active !== false ? 'checked' : ''}></td><td>${used.has(p.id) ? '' : `<button class="sm" data-act="delp" data-id="${p.id}">删除</button>`}</td></tr>`).join('');
   return `<p class="note">直接在格子里改，改完自动保存。成本和售价单位是人民币。款号、条码、售价来自贴纸汇总（标签总表）；「待确认」一栏写的是对应时拿不准的地方，确认后把那格清空即可。有流水的产品不能删除，只能取消「在售」。</p>
   <div class="tools"><input type="search" id="pq" placeholder="搜索名称 / 款号 / 条码" value="${esc(ui.pq)}">
     <select id="pf"><option value="">全部（${S.products.length}）</option><option value="note" ${ui.pf === 'note' ? 'selected' : ''}>只看待确认</option><option value="cost" ${ui.pf === 'cost' ? 'selected' : ''}>只看缺成本</option><option value="bar" ${ui.pf === 'bar' ? 'selected' : ''}>只看缺条码</option></select>
-    <button data-act="addp">新增产品</button><span class="hint">${list.length} 个</span></div>
-  <div class="wrap"><table><thead><tr><th>系列</th><th>名称 / 变体</th><th>标签品名</th><th>款号</th><th>条码</th><th class="n">成本</th><th class="n">售价</th><th>待确认</th><th>在售</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    <span class="addp"><select id="npser" title="新产品放进哪个品类">${seriesOptions(ui.npser || '')}<option value="__new">＋ 新品类…</option></select><input id="npsern" placeholder="新品类名字" hidden><select id="npcat" hidden title="新品类属于哪个分类">${CATS4.map(c => `<option>${c}</option>`).join('')}</select><input data-add="np" id="npname" placeholder="新产品名字，例如 灯罩 · 绿"><button class="primary" data-act="addgo">新增产品</button></span><span class="hint">${list.length} 个</span></div>
+  <div class="wrap"><table><thead><tr><th>系列</th><th>分类</th><th>名称 / 变体</th><th>标签品名</th><th>款号</th><th>条码</th><th class="n">成本</th><th class="n">售价</th><th>待确认</th><th>在售</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><datalist id="serlist2">${[...new Set(S.products.map(p => p.series).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 }
 
 /* ---------- 渠道 ---------- */
@@ -1419,7 +1419,7 @@ document.addEventListener('click', e => {
   else if (a === 'del') { if (twoStep(b, 'del' + id, '确认删除')) { S.tx = S.tx.filter(t => t.id !== id); save(); render(); } }
   else if (a === 'delp') { if (twoStep(b, 'delp' + id, '确认删除')) { S.products = S.products.filter(p => p.id !== id); save(); render(); } }
   else if (a === 'delc') { if (twoStep(b, 'delc' + id, '确认删除')) { S.channels = S.channels.filter(c => c.id !== id); save(); render(); } }
-  else if (a === 'addp') { ui.pq = ''; ui.pf = ''; S.products.unshift({ id: 'p' + uid(), series: '', cat: '', name: '', en: '', sku: '', barcode: '', cost: null, price: null, note: '', active: true }); save(); render(); $('#view td input').focus(); }
+  else if (a === 'addp_old') { ui.pq = ''; ui.pf = ''; S.products.unshift({ id: 'p' + uid(), series: '', cat: '', name: '', en: '', sku: '', barcode: '', cost: null, price: null, note: '', active: true }); save(); render(); $('#view td input').focus(); }
   else if (a === 'sch') { ui.sch = id; ui.simp = null; ui.scal = false; ui.scalAdd = []; render(); }
   else if (a === 'smode') { ui.smode = b.dataset.v; render(); }
   else if (a === 'sfile') $('#sfile').click();
@@ -1538,6 +1538,7 @@ document.addEventListener('input', e => {
   else if (t.closest('#dlg') && rec && rec.armed) { rec.armed = false; $('#rs').textContent = '保存'; $('#rmsg2').textContent = ''; }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'npser') { const nw = e.target.value === '__new'; $('#npsern').hidden = !nw; $('#npcat').hidden = !nw; if (nw) $('#npsern').focus(); else { ui.npser = e.target.value; $('#npname').focus(); } return; }
   const t = e.target;
   if (t.id === 'shfile') { const f = t.files[0]; if (f) shipFile(f); t.value = ''; return; }
   if (t.id === 'shby') { ui.sh.by = t.value; shipRefresh(); return; }
@@ -1579,7 +1580,7 @@ document.addEventListener('change', e => {
     else if (k === 'stockOnly') { p.stockOnly = t.checked; save(); render(); return; }
     else if (k === 'cost' || k === 'price') { const v = t.value === '' ? null : Number(t.value); p[k] = v != null && (isNaN(v) || v < 0) ? null : v; if (p[k] == null) t.value = ''; }
     else p[k] = t.value.trim();
-    if (k === 'series') { const sib = S.products.find(x => x.id !== p.id && x.series === p.series); if (sib) p.cat = sib.cat || ''; }   // 换到已有品类：分类跟着走
+    if (k === 'series') { const sib = S.products.find(x => x.id !== p.id && x.series === p.series); if (sib) { p.cat = sib.cat || ''; const rest = S.products.filter(x => x !== p); let at = -1; rest.forEach((x, i) => { if (x.series === p.series) at = i; }); rest.splice(at + 1, 0, p); S.products = rest; } }   // 换到已有品类：分类跟着走，排到这个品类最后
     if (view === 'stock' && ['name', 'series', 'color', 'cat', 'sku'].includes(k)) { save(); render(); return; }
     save();
   }
@@ -1593,6 +1594,13 @@ function doAdd(inp) {   // 加渠道 / 品类 / 产品：回车和「添加」�
   const add = inp.dataset.add, v = inp.value.trim();
   if (!v) { inp.focus(); toast('先写名字'); return; }
   if (add === 'channel') { const c = addChannel(v, inp.dataset.type || ($('#newch') || {}).value); ui.addch = null; render(); if (c) toast(`已加渠道「${c.name}」`); if (view !== 'stock' || !c) return; const w = $('#view .wrap.grid'), th = $(`#view th[data-col="ch:${c.id}"]`); if (th && w) w.scrollLeft = Math.max(0, th.offsetLeft - 320); return; }
+  if (add === 'np') {   // 产品页新增：放进选的品类（或新品类）
+    const sv = $('#npser').value; let cat, ser;
+    if (sv === '__new') { ser = $('#npsern').value.trim(); cat = $('#npcat').value; if (!ser) { $('#npsern').focus(); toast('先写新品类的名字'); return; } } else [cat, ser] = splitSeries(sv);
+    const np = addProduct(v, ser, cat); ui.npser = sv === '__new' ? (cat + '|' + ser) : sv; ui.npnew = np.id; ui.pq = ''; ui.pf = ''; render();
+    const row = $('#view tr.newrow'); if (row) { row.scrollIntoView({ block: 'center' }); const k = row.querySelector('input[data-f="sku"]'); if (k) k.focus(); }
+    toast(`已加到 ${cat ? cat + ' / ' : ''}${ser}：${np.name}，接着填款号、条码、成本`); return;
+  }
   const cat = inp.dataset.cat, p = add === 'series' ? addProduct('新产品', v, cat) : addProduct(v, inp.dataset.series, cat);
   ui.open[p.id] = add === 'series'; render(); toast(add === 'series' ? `已加品类「${v}」，下面改第一个颜色的名字` : `已加到 ${p.series}：${p.name}`);
   if (add === 'series') { const i = $(`#view input[data-pid="${p.id}"][data-f="name"]`); if (i) { i.focus(); i.select(); } }
@@ -1691,10 +1699,11 @@ function genPreview() {
 let drag = null;
 const clearDrop = () => document.querySelectorAll('.dropa,.dropb,.dropin').forEach(x => x.classList.remove('dropa', 'dropb', 'dropin'));
 const isG = x => String(x).startsWith('g:');
-const dkind = x => /^[gsp]:/.test(String(x)) ? String(x)[0] : 'c';
-function moveSeries(a, b, after) {   // 把整个品类挪到另一个品类的前面 / 后面
-  const mine = S.products.filter(p => p.series === a), rest = S.products.filter(p => p.series !== a);
-  if (!mine.length || !rest.some(p => p.series === b)) return;
+const dkind = x => /^[gspk]:/.test(String(x)) ? String(x)[0] : 'c';
+function moveSeries(a, b, after) {   // 把整个品类挪到另一个品类的前面 / 后面；拖到别的分类时，分类跟着目标走
+  const mine = S.products.filter(p => p.series === a), rest = S.products.filter(p => p.series !== a), tb = rest.find(p => p.series === b);
+  if (!mine.length || !tb) return;
+  if ((mine[0].cat || '') !== (tb.cat || '')) { for (const p of mine) p.cat = tb.cat || ''; toast(`「${a}」已移到 ${tb.cat || '未分类'}`); }
   const i = after ? rest.map(p => p.series).lastIndexOf(b) + 1 : rest.findIndex(p => p.series === b);
   rest.splice(i, 0, ...mine); S.products = rest; save();
 }
@@ -1704,12 +1713,24 @@ function moveProduct(a, b, after) {   // 拖到别的品类时，品类和分类
   x.series = y.series; x.cat = y.cat || ''; rest.splice(i + (after ? 1 : 0), 0, x); S.products = rest; save();
   if (moved) toast(`「${x.name}」已移到 ${y.cat ? y.cat + ' / ' : ''}${y.series}`);
 }
+function moveCat(a, b, after) {   // 调整分类顺序
+  const v = viewState(); for (const c of new Set(S.products.map(p => p.cat || ''))) if (!v.catOrder.includes(c)) v.catOrder.push(c);
+  const o = v.catOrder.filter(c => c !== a), i = o.indexOf(b); if (i < 0) return; o.splice(i + (after ? 1 : 0), 0, a); v.catOrder = o; save();
+}
+function moveSeriesToCat(a, cat) {   // 品类拖到某个分类那一行：放到这个分类最后
+  const mine = S.products.filter(p => p.series === a); if (!mine.length) return;
+  const last = S.products.filter(p => (p.cat || '') === cat && p.series !== a).pop();
+  for (const p of mine) p.cat = cat;
+  if (last) { const rest = S.products.filter(p => p.series !== a); rest.splice(rest.indexOf(last) + 1, 0, ...mine); S.products = rest; }
+  save(); toast(`「${a}」已移到 ${cat || '未分类'}`);
+}
 function moveProductToSeries(a, series) { const sib = S.products.filter(p => p.series === series && p.id !== a); if (sib.length) moveProduct(a, sib[sib.length - 1].id, true); }
 const dropInfo = e => {
   const t = e.target.closest && e.target.closest('[data-drop]');
   if (!t || !drag || t.dataset.drop === drag) return null;
   const dk = dkind(drag), tk = dkind(t.dataset.drop);
   if (dk === 'p' && tk === 's') return (P(drag.slice(2)) || {}).series === t.dataset.drop.slice(2) ? null : { t, after: true, into: true };
+  if (dk === 's' && tk === 'k') { const p0 = S.products.find(p => p.series === drag.slice(2)); return p0 && (p0.cat || '') === t.dataset.drop.slice(2) ? null : { t, after: true, into: true }; }
   if (dk !== tk) return null;
   if (dkind(drag) === 'c' && (!C(drag) || C(t.dataset.drop).type !== C(drag).type)) return null;
   const r = t.getBoundingClientRect(), after = t.dataset.dir === 'v' ? e.clientY > r.top + r.height / 2 : e.clientX > r.left + r.width / 2;
@@ -1717,7 +1738,7 @@ const dropInfo = e => {
 };
 document.addEventListener('dragstart', e => { const t = e.target.closest && e.target.closest('[data-drag]'); if (!t) return; drag = t.dataset.drag; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', drag); });
 document.addEventListener('dragover', e => { const d = dropInfo(e); clearDrop(); if (!d) return; e.preventDefault(); d.t.classList.add(d.into ? 'dropin' : d.after ? 'dropb' : 'dropa'); });
-document.addEventListener('drop', e => { const d = dropInfo(e); if (!d) return; e.preventDefault(); const k = dkind(drag), to = d.t.dataset.drop; if (k === 'p' && d.into) moveProductToSeries(drag.slice(2), to.slice(2)); else if (k === 's') moveSeries(drag.slice(2), to.slice(2), d.after); else if (k === 'p') moveProduct(drag.slice(2), to.slice(2), d.after); else if (isG(drag)) moveGroup(drag.slice(2), d.t.dataset.drop.slice(2), d.after); else moveChannel(drag, d.t.dataset.drop, d.after); drag = null; render(); });
+document.addEventListener('drop', e => { const d = dropInfo(e); if (!d) return; e.preventDefault(); const k = dkind(drag), to = d.t.dataset.drop; if (k === 'p' && d.into) moveProductToSeries(drag.slice(2), to.slice(2)); else if (k === 's' && d.into) moveSeriesToCat(drag.slice(2), to.slice(2)); else if (k === 'k') moveCat(drag.slice(2), to.slice(2), d.after); else if (k === 's') moveSeries(drag.slice(2), to.slice(2), d.after); else if (k === 'p') moveProduct(drag.slice(2), to.slice(2), d.after); else if (isG(drag)) moveGroup(drag.slice(2), d.t.dataset.drop.slice(2), d.after); else moveChannel(drag, d.t.dataset.drop, d.after); drag = null; render(); });
 document.addEventListener('dragend', () => { drag = null; clearDrop(); });
 window.addEventListener('hashchange', route);
 $('#user').innerHTML = USERS.map(u => `<option ${u === user ? 'selected' : ''}>${u}</option>`).join('');

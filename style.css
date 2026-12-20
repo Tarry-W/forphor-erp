@@ -729,3 +729,15 @@ tr.add .addrow button.sm{padding:3px 12px}
 .wrap.grid tr.grp.dropin td{box-shadow:inset 0 2px 0 var(--ink),inset 0 -2px 0 var(--ink);background:var(--ground)}
 .wrap.grid tr.grp.dropin td.c1{box-shadow:inset 2px 2px 0 var(--ink),inset 0 -2px 0 var(--ink)}
 #rnpw select{min-width:220px}
+
+/* ===== 2026-12-20：成本 / 货值；分类可拖；产品页新增先选品类 ===== */
+.tools.st .tot .val{margin-left:2px}
+.tools.st .tot .val i{font-style:normal;color:var(--red);margin-left:1px}
+.wrap.grid tr.catrow[draggable] td.c1{cursor:grab}
+.wrap.grid tr.catrow.dropin td{box-shadow:inset 0 2px 0 var(--ink),inset 0 -2px 0 var(--ink);background:var(--ground)}
+.addp{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.addp select{max-width:220px}
+.addp #npname{width:220px}
+.addp #npsern{width:120px}
+tr.newrow td{background:rgba(173,152,95,.16)}
+td.ed select[data-f="cat"]{width:104px;min-width:104px}
