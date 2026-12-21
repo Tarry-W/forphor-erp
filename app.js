@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-20';
+const APP_VERSION = '2026-12-21b';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -292,11 +292,30 @@ function applyDelta(pid, k, d) {
   else S.tx.push({ id: uid(), date, pid, type, ch, qty: d, by: user, note: '表格录入', auto: true });
   save();
 }
+function parseCell(el) {   // 读输入框：进货格填的是「这次的数量」；其他格填新的累计数；+3 / -2 = 在原来基础上加减；=80 = 直接改成累计 80
+  const raw = String(el.value || '').trim().replace(/＋/g, '+').replace(/[－—]/g, '-').replace(/＝/g, '=').replace(/\s/g, ''), k = el.dataset.col, pid = el.dataset.pid;
+  if (raw === '' || (el.dataset.mode !== 'add' && raw === el.dataset.v)) return { d: 0 };
+  const cur = cellVal(compute()[pid], k); let d;
+  if (/^[+-]\d+$/.test(raw)) d = parseInt(raw, 10);
+  else if (/^=\d+$/.test(raw)) d = parseInt(raw.slice(1), 10) - cur;
+  else if (/^\d+$/.test(raw)) d = el.dataset.mode === 'add' ? parseInt(raw, 10) : parseInt(raw, 10) - cur;
+  else return { err: '只能填数字；加减写 +3 或 -2' };
+  if (k !== 'wh' && cur + d < 0) return { err: `不能少于 0（现在是 ${cur}）` };
+  return { d, cur, k, pid };
+}
 function commitInput() {
-  const el = $('#cellin'); if (!el) return;
-  const v = parseInt(el.value, 10), k = el.dataset.col, pid = el.dataset.pid;
-  if (isNaN(v) || (v < 0 && k !== 'wh')) return;
-  applyDelta(pid, k, v - cellVal(compute()[pid], k));
+  const el = $('#cellin'); if (!el || el.dataset.done) return false;
+  const r = parseCell(el); if (r.err) { toast(r.err); return false; }
+  el.dataset.done = '1'; if (!r.d) return false;
+  applyDelta(r.pid, r.k, r.d);
+  if (r.k === 'in') toast(`${(P(r.pid) || {}).name}：进货 ${r.d > 0 ? '+' : ''}${r.d}，累计 ${r.cur} → ${r.cur + r.d}，本仓跟着 ${r.d > 0 ? '+' : ''}${r.d}`);
+  return true;
+}
+function previewCell(el) {   // 打字时在下面的明细栏预告：回车后会变成多少
+  const sb = $('#sbar'); if (!sb) return; const r = parseCell(el), p = P(el.dataset.pid) || {};
+  const lab = el.dataset.col === 'in' ? '累计进货' : el.dataset.col === 'wh' ? '本仓' : '这一格';
+  sb.innerHTML = r.err ? `<span class="neg">${esc(r.err)}</span>` : !r.d ? `<span class="hint">${el.dataset.col === 'in' ? '填这次进了多少，例如 20；回车存好' : '填新的累计数，或写 +3 / -2；回车存好，Esc 取消'}</span>`
+    : `<b>${esc(p.name || '')}</b>　回车存好后：${lab} ${r.cur} → <b>${r.cur + r.d}</b>（${r.d > 0 ? '+' : ''}${r.d}）${['in', 'ret'].includes(el.dataset.col) || el.dataset.col.startsWith('rt:') ? `，本仓 ${r.d > 0 ? '+' : ''}${r.d}` : el.dataset.col === 'wh' ? '' : `，本仓 ${r.d > 0 ? '−' : '+'}${Math.abs(r.d)}`}`;
 }
 const CAL_HOW = {
   back: { l: '退回本仓', type: 'c_back', dir: -1, fx: '本仓 +' },
@@ -357,7 +376,7 @@ function vStock() {
   const ncol = cols.length + 4;
   const cell = (p, r, k, cls = '', sub = '') => {
     const v = cellVal(r, k);
-    if (ui.act === p.id + '|' + k) return `<td class="cell on ${cls}"><span class="stp"><button data-act="step" data-d="-1" tabindex="-1">－</button><input id="cellin" type="number" inputmode="numeric" data-pid="${p.id}" data-col="${k}" value="${v}"><button data-act="step" data-d="1" tabindex="-1">＋</button></span></td>`;
+    if (ui.act === p.id + '|' + k) { const add = k === 'in'; return `<td class="cell on ${cls}"><span class="stp"><button data-act="step" data-d="-1" tabindex="-1">－</button><input id="cellin" type="text" inputmode="numeric" autocomplete="off" data-pid="${p.id}" data-col="${k}" data-v="${add ? '' : v}" ${add ? 'data-mode="add" placeholder="+本次"' : ''} value="${add ? '' : v}" title="${add ? `累计进货 ${v}。填这次进了多少（例如 20），回车存好；写 -3 是退回工厂 / 改错` : '填新的累计数，或写 +3 / -2 在原来的基础上加减；回车存好，Esc 取消'}"><button data-act="step" data-d="1" tabindex="-1">＋</button></span></td>`; }
     return `<td class="n cell ${v < 0 ? 'neg' : ''} ${cls}" data-act="cell" data-pid="${p.id}" data-col="${k}">${v === 0 && k !== 'wh' ? '' : v}${sub}</td>`;
   };
   const colCell = (p, r, c) => {
@@ -401,14 +420,14 @@ function vStock() {
   const h1 = `<th class="c1" rowspan="2">产品<span class="c1rz" title="按住左右拖动，调整产品名这一列的宽度　双击恢复"></span></th><th class="n c2" rowspan="2" data-col="wh" title="现在仓库里的数量">本仓</th><th class="n cx" rowspan="2" data-col="in" title="累计进货">进货</th><th class="n cx" rowspan="2" data-col="sold" title="累计卖出：直营 + 代发 + 寄售店已结算的">卖出</th>` + groupsCh.map((g, gi) => {
     const fold = `<button class="fold" data-act="gfold" data-id="${g.t}" title="${g.fold ? '展开这一组' : '收起成一列'}">${g.fold ? '＋' : '－'}</button>`;
     const ctl = ed ? `<span class="gctl">${!g.chs.length ? '' : `<button class="x mv" data-act="gmove" data-id="${g.t}" data-d="-1" title="整组往左移" ${gi === 0 ? 'disabled' : ''}>‹</button><button class="x mv" data-act="gmove" data-id="${g.t}" data-d="1" title="整组往右移" ${gi === groupsCh.length - 1 ? 'disabled' : ''}>›</button>`}${g.fold ? '' : `<button class="x mv add1 ${ui.addch === g.t ? 'on' : ''}" data-act="addch" data-id="${g.t}" title="在「${GSHORT[g.t]}」里加一个新渠道">＋</button>`}${g.fold || !g.chs.length ? '' : fold}</span>` : g.fold ? '' : `<span class="gctl">${fold}</span>`;
-    return `<th class="gh ${g.t} ${g.fold ? 'folded' : ''}" colspan="${cols.filter(c => c.g === g).length}" ${ed ? `draggable="true" data-drag="g:${g.t}" data-drop="g:${g.t}"` : ''} title="${esc(g.l)}${ed ? '　按住可以整组左右拖动' : ''}">${g.fold ? fold : ''}<span class="gn">${GSHORT[g.t]}</span>${ctl}</th>`;
+    return `<th class="gh ${g.t} ${g.fold ? 'folded' : ''}" colspan="${cols.filter(c => c.g === g).length}" draggable="true" data-drag="g:${g.t}" data-drop="g:${g.t}" title="${esc(g.l)}　按住可以整组左右拖动">${g.fold ? fold : ''}<span class="gn">${GSHORT[g.t]}</span>${ctl}</th>`;
   }).join('');
   const h2 = cols.map(c => {
     if (c.k === 'add') return ui.addch === c.g.t ? `<th class="r2 addc on"><span class="addrow2"><input data-add="channel" data-type="${c.g.t}" placeholder="新${GSHORT[c.g.t]}渠道名字" autofocus><button class="primary sm" data-act="addgo">添加</button><button class="sm" data-act="addch" data-id="${c.g.t}" title="Esc">取消</button></span></th>` : `<th class="r2 addc solo"></th>`;
     if (c.k === 'sum') return `<th class="n r2 sub gl">${c.g.t === 'consign' ? '在店' : '合计'}</th>`;
     if (c.sub) return `<th class="n r2 sub ${c.off ? 'off' : ''}" data-col="${c.k}" title="${c.c ? esc(c.c.name) + ' 退回给我们的数量' : '直营渠道的客人退货'}"><span class="cn">${c.sub}</span></th>`;
     const tip = `${esc(c.c.name)}（${CH_TYPES[c.c.type]}）`;
-    if (!ed) return `<th class="n r2 ${c.c.type} ${first(c)}" data-col="ch:${c.c.id}" title="${tip}"><span class="cn">${esc(chShort(c.c))}</span></th>`;
+    if (!ed) return `<th class="n r2 ${c.c.type} ${first(c)}" draggable="true" data-drag="${c.c.id}" data-drop="${c.c.id}" data-col="ch:${c.c.id}" title="${tip}　按住可以左右拖动排序"><span class="cn">${esc(chShort(c.c))}</span></th>`;
     const nm = ui.rn === c.c.id ? `<input class="rn" data-short="${c.c.id}" value="${esc(chShort(c.c))}" placeholder="${esc(autoShort(c.c.name))}" title="表头简称，留空 = 自动">` : `<span class="cn nmc" data-act="rnch" data-id="${c.c.id}" title="点一下改表头简称　全名：${esc(c.c.name)}">${esc(chShort(c.c))}</span>`;
     return `<th class="n r2 ${c.c.type} ${first(c)} ${c.off ? 'off' : ''}" draggable="true" data-drag="${c.c.id}" data-drop="${c.c.id}" data-col="ch:${c.c.id}" title="${tip}　按住可以左右拖动排序">${nm}<span class="ctl">${eyeBtn('hidec', `data-id="${c.c.id}"`, c.off, '这个渠道')}</span></th>`;
   }).join('');
@@ -421,6 +440,7 @@ function vStock() {
       : `<button data-act="edit" title="隐藏 / 恢复、加新颜色 / 品类 / 渠道、排序、改表头简称">整理${nHid ? `<span class="badge">${nHid} 项隐藏</span>` : ''}</button>`}
     <button class="help" title="${esc(HELP)}">?</button>
     <span class="tot">本仓 <b>${wh}</b>　在店 <b>${out}</b>　进货 <b>${S.products.reduce((a, p) => a + m[p.id].in, 0)}</b>　卖出 <b>${S.products.reduce((a, p) => a + m[p.id].sold, 0)}</b><span class="val" title="按本仓 + 寄售在店的数量算（灯架也算）。成本 = 成本价 × 数量${noCost ? `，有 ${noCost} 个有库存的产品还没填成本，没算进去` : ''}；货值 = 零售价 × 数量${noPrice ? `，有 ${noPrice} 个没填售价，没算进去` : ''}。">　成本 <b>${val ? money(val) : '未填'}</b>　货值 <b>${money(retail)}</b>${noCost ? '<i>*</i>' : ''}</span></span></div>
+  ${(() => { const neg = S.tx.filter(t => t.type === 'in' && t.qty < 0 && t.auto); return neg.length ? `<p class="warnline">有 ${neg.length} 笔表格录入的进货是负数（${[...new Set(neg.map(t => pname(P(t.pid))))].slice(0, 3).map(esc).join('、')}${neg.length > 3 ? ' 等' : ''}）。如果不是退回工厂，多半是以前把「这次进了多少」填进了累计格。<button class="link" data-act="golog" data-t="in">去流水看看 →</button>　填错的在流水页删掉那一笔，再到进货格重新填这次的数量。</p>` : ''; })()}
   <div class="wrap grid ${ed ? 'editing' : ''}" style="--c1w:${C1W}px"><table><thead><tr>${h1}</tr><tr>${h2}</tr></thead><tbody>${rows || `<tr><td colspan="${ncol}" class="empty">没有符合的产品</td></tr>`}</tbody></table></div>
   <div id="sbar" class="sbar"><span class="hint">鼠标停在格子上，这里显示明细和最近记录。回车存好并跳到下一行，Tab 跳到右边。</span></div><datalist id="serlist">${[...new Set(S.products.map(p => p.series))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 }
@@ -1351,6 +1371,7 @@ function submitRecord() {
 /* ---------- 渲染与事件 ---------- */
 let view = 'stock';
 function render(keepFocus) {
+  const ci0 = $('#cellin'), typing = ci0 && !ci0.dataset.done ? { k: ci0.dataset.pid + '|' + ci0.dataset.col, v: ci0.value } : null;
   const f = keepFocus && document.activeElement && document.activeElement.id, pos = f && document.activeElement.selectionStart;
   $('#nav').innerHTML = VIEWS.map(([k, l]) => `<a href="#${k}" class="${k === view ? 'on' : ''}">${l}</a>`).join('');
   $('#title').textContent = VIEWS.find(v => v[0] === view)[1];
@@ -1358,7 +1379,7 @@ function render(keepFocus) {
   $('#view').dataset.v = view;
   $('#view').innerHTML = { stock: vStock, ship: vShip, ledger: vLedger, settle: vSettle, products: vProducts, channels: vChannels, settings: vSettings }[view]();
   if (view === 'settle' && !ui.scal && C(ui.sch) && C(ui.sch).type === 'consign') { if (ui.simp) applyImport(); else settleSum(); }
-  if (view === 'stock') { fitGrid(); hcol = null; const ci = $('#cellin'); if (ci) { cellInfo(ci.dataset.pid, ci.dataset.col); if (document.activeElement !== ci && !($('#dlg') && $('#dlg').open)) { ci.focus(); ci.select(); } } }
+  if (view === 'stock') { fitGrid(); hcol = null; const ci = $('#cellin'); if (ci && typing && typing.k === ci.dataset.pid + '|' + ci.dataset.col) { ci.value = typing.v; } if (ci) { cellInfo(ci.dataset.pid, ci.dataset.col); if (document.activeElement !== ci && !($('#dlg') && $('#dlg').open)) { ci.focus(); if (typing && typing.v !== ci.dataset.v) { const n = ci.value.length; ci.setSelectionRange(n, n); previewCell(ci); } else ci.select(); } } }
   const w1 = $('#view .wrap'); if (same && w1) { w1.scrollLeft = sl; w1.scrollTop = st; window.scrollTo(0, sy); }
   if (f && $('#' + f)) { const el = $('#' + f); el.focus(); try { el.setSelectionRange(pos, pos); } catch (e) {} }
 }
@@ -1382,7 +1403,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act, id = b.dataset.id;
   clearTimeout(cellTimer);
-  if (a === 'cell') { ui.act = b.dataset.pid + '|' + b.dataset.col; render(); const i = $('#cellin'); if (i) { i.focus(); i.select(); } }
+  if (a === 'cell') { commitInput(); ui.act = b.dataset.pid + '|' + b.dataset.col; render(); const i = $('#cellin'); if (i) { i.focus(); i.select(); } }
   else if (a === 'step') { const i = $('#cellin'); commitInput(); applyDelta(i.dataset.pid, i.dataset.col, Number(b.dataset.d)); render(); }
   else if (a === 'show') { ui.show = b.dataset.v; render(); }
   else if (a === 'addto') { ui.addto = b.dataset.k && ui.addto !== b.dataset.k ? b.dataset.k : null; if (ui.addto) { const [c] = ui.addto.split('|'); if (c.startsWith('cat:')) ui.cclosed[c.slice(4)] = false; else { ui.cclosed[c] = false; ui.closed[ui.addto] = false; } } render(); const i = $('#view [autofocus]'); if (i) { i.focus(); i.scrollIntoView({ block: 'nearest' }); } }
@@ -1510,6 +1531,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', e => { if (e.target.id === 'rf') { e.preventDefault(); submitRecord(); } });
 document.addEventListener('input', e => {
+  if (e.target.id === 'cellin') { previewCell(e.target); return; }
   const t = e.target;
   if (t.classList.contains('shq')) shipSet(t.dataset.spid, 'q', t.value);
   else if (t.classList.contains('shs')) shipSet(t.dataset.spid, 's', t.value);
@@ -1538,6 +1560,7 @@ document.addEventListener('input', e => {
   else if (t.closest('#dlg') && rec && rec.armed) { rec.armed = false; $('#rs').textContent = '保存'; $('#rmsg2').textContent = ''; }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'cellin') return;   // 库存格的输入框：回车 / 离开时由 commitInput 处理，不当成产品资料改
   if (e.target.id === 'npser') { const nw = e.target.value === '__new'; $('#npsern').hidden = !nw; $('#npcat').hidden = !nw; if (nw) $('#npsern').focus(); else { ui.npser = e.target.value; $('#npname').focus(); } return; }
   const t = e.target;
   if (t.id === 'shfile') { const f = t.files[0]; if (f) shipFile(f); t.value = ''; return; }
@@ -1557,7 +1580,6 @@ document.addEventListener('change', e => {
   else if (t.dataset.alias) { const p = findProduct(t.value); if (p) { S.alias = S.alias || {}; S.alias[t.dataset.alias] = [p.id]; save(); render(); } }
   else if (t.dataset.cp) { setPrice(t.dataset.cp, t.dataset.pid, t.value); render(); }
   else if (t.id === 'rc') { $('#rcn').hidden = t.value !== '__new'; if (!$('#rcn').hidden) $('#rcn').focus(); }
-  else if (t.id === 'cellin') { commitInput(); clearTimeout(cellTimer); cellTimer = setTimeout(() => render(), 250); }
   else if (t.id === 'user') { user = t.value; try { localStorage.setItem(UKEY, user); } catch (x) {} }
   else if (t.id === 'lt') { ui.lt = t.value; render(); }
   else if (t.id === 'lc') { ui.lc = t.value; render(); }
@@ -1622,7 +1644,7 @@ document.addEventListener('keydown', e => {
     ui.act = next ? next.dataset.pid + '|' + next.dataset.col : null; render();
     const i = $('#cellin'); if (i) { i.focus(); i.select(); i.closest('td').scrollIntoView({ block: 'nearest', inline: 'nearest' }); cellInfo(i.dataset.pid, i.dataset.col); }
   }
-  else if (e.key === 'Escape') { ui.act = null; render(); }
+  else if (e.key === 'Escape') { const ci = $('#cellin'); if (ci) ci.dataset.done = '1'; ui.act = null; render(); }
 });
 function neighborCell(inp, dir) {   // 找相邻的可编辑格子
   const td = inp.closest('td'), tr = td.closest('tr'), col = inp.dataset.col;
@@ -1631,11 +1653,17 @@ function neighborCell(inp, dir) {   // 找相邻的可编辑格子
   for (let k = i + (dir === 'd' ? 1 : -1); k >= 0 && k < rows.length; k += dir === 'd' ? 1 : -1) { const c = rows[k].querySelector(`td.cell[data-col="${col}"]`); if (c) return c; }
   return null;
 }
+function whFormula(pid, r) {   // 本仓 = 进货 + 退回 − 直营/代发/订货卖出 − 赠送 − 寄出 + 调回 ± 调整
+  const f = { in: 0, ret: 0, sale: 0, gift: 0, out: 0, back: 0, adj: 0 };
+  for (const t of S.tx) { if (t.pid !== pid) continue; const q = t.qty; if (t.type === 'in') f.in += q; else if (t.type === 'ret') f.ret += q; else if (t.type === 'sale') f.sale += q; else if (t.type === 'gift') f.gift += q; else if (t.type === 'c_out') f.out += q; else if (t.type === 'c_back') f.back += q; else if (t.type === 'adj' && !t.ch) f.adj += q; }
+  const part = (l, v, sg) => v ? `　${sg} ${l} ${v}` : '';
+  return `本仓 <b>${r.wh}</b> = 进货 ${f.in}${part('退回', f.ret, '+')}${part('卖出', f.sale, '−')}${part('赠送', f.gift, '−')}${part('寄出到店', f.out, '−')}${part('从店调回', f.back, '+')}${f.adj ? `　${f.adj > 0 ? '+' : '−'} 调整 ${Math.abs(f.adj)}` : ''}<span class="hint">　（寄售店结算卖出的，在寄出时已经扣过本仓，不再重复扣）</span>`;
+}
 function cellInfo(pid, col) {   // 最下面一行：这一格的明细和最近几笔记录
   const bar = $('#sbar'), p = P(pid); if (!bar || !p || !col) return;
   const r = compute()[pid], chId = col.startsWith('ch:') || col.startsWith('rt:') ? col.slice(3) : null, c = chId ? C(chId) : null;
   let what = '', nums = '', filt = t => t.pid === pid, tlog = '';
-  if (col === 'wh') { what = '本仓'; nums = `本仓 <b>${r.wh}</b>　累计进货 ${r.in}${p.stockOnly ? '　自己出库 ' + (r.soSold || 0) + '（不计入卖出合计）' : '　累计卖出 ' + r.sold}`; filt = t => t.pid === pid && !t.ch; }
+  if (col === 'wh') { what = '本仓'; nums = whFormula(pid, r); filt = t => t.pid === pid && !t.ch; }
   else if (col === 'in') { what = '进货'; nums = `累计进货 <b>${r.in}</b>`; filt = t => t.pid === pid && t.type === 'in'; tlog = 'in'; }
   else if (col === 'sold') { what = '累计卖出'; nums = p.stockOnly ? `灯架自己出库 <b>${r.soSold || 0}</b>　不计入卖出合计（卖灯按灯罩算）` : `各渠道累计卖出 <b>${r.sold}</b>`; }
   else if (col === 'ret') { what = '直营退货'; nums = `累计退货 <b>${r.ret}</b>`; filt = t => t.pid === pid && t.type === 'ret' && !t.ch; tlog = 'ret'; }
@@ -1680,6 +1708,7 @@ document.addEventListener('mousedown', e => {   // 拖「产品」表头的右�
   document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
 });
 document.addEventListener('dblclick', e => { if (!e.target.closest || !e.target.closest('.c1rz')) return; C1W = 128; try { localStorage.setItem('forphor-erp-c1w', C1W); } catch (er) {} render(); });
+document.addEventListener('focusout', e => { if (e.target.id === 'cellin' && !e.target.dataset.done && document.contains(e.target) && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.stp'))) { if (commitInput()) setTimeout(() => render(), 200); } });
 document.addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.short && ui.rn) commitShort(e.target); });
 function genCode() { const a = $('#gser'), n = $('#gnum'); if (!a) return ''; const num = parseInt(n.value, 10); return a.value && $('#gcat').value && $('#gcol').value && num >= 1 && num <= 99 ? 'FF' + a.value + $('#gcat').value + $('#gcol').value + String(num).padStart(2, '0') : ''; }
 function genPreview() {

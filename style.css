@@ -741,3 +741,7 @@ tr.add .addrow button.sm{padding:3px 12px}
 .addp #npsern{width:120px}
 tr.newrow td{background:rgba(173,152,95,.16)}
 td.ed select[data-f="cat"]{width:104px;min-width:104px}
+.stp input::placeholder{color:var(--l3,#9a9488);font-weight:400;font-size:11px}
+/* 2026-12-21：负数进货提示 */
+.warnline{margin:6px 0 4px;padding:6px 10px;border-left:3px solid var(--red);background:rgba(176,58,46,.06);font-size:12px;color:var(--ink)}
+.warnline .link{margin-left:4px}
