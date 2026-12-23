@@ -745,3 +745,24 @@ td.ed select[data-f="cat"]{width:104px;min-width:104px}
 /* 2026-12-21：负数进货提示 */
 .warnline{margin:6px 0 4px;padding:6px 10px;border-left:3px solid var(--red);background:rgba(176,58,46,.06);font-size:12px;color:var(--ink)}
 .warnline .link{margin-left:4px}
+
+/* ===== 2026-12-23：出货单上的结算金额、收款账户 ===== */
+.pp.paid .pp-tb{font-size:8.2pt}
+.pp .pp-tb td.sp{color:#161616}
+.pp .pp-tb td.amt{font-weight:600}
+.pp .pp-tb tfoot tr.pay td{background:#fff;border-top:1.1pt solid #161616;height:10.4mm;font-size:9.6pt}
+.pp .pp-tb tfoot tr.pay td.r{font-size:12pt;font-weight:700}
+.pp .pp-tb tfoot tr.pay td.nt{font-size:7.6pt}
+.pp .pp-tb tfoot td .s{font-weight:400}
+.pp-pay{grid-template-columns:1.2fr 1fr 1.4fr;height:13mm;border-top:.4pt solid #161616;margin-bottom:2.2mm}
+.pp-pay b{font-size:9.6pt}
+.pp-pay>div:last-child b{font-weight:600;letter-spacing:.02em}
+.pp-paynote{font-size:7pt;color:#6f6a60;margin:-.6mm 0 3.4mm}
+.pp.paid .pp-note{margin-bottom:4mm}
+/* 出货页「结算」一栏 */
+.pctin{display:flex;align-items:center;gap:6px}
+.pctin input{width:76px}
+.pctin em{font-style:normal;color:var(--mute);font-size:12px;margin-left:6px}
+.shf label.chk{display:flex;align-items:center;gap:6px;align-self:end;padding-bottom:8px}
+.shlist input.shp{width:84px;text-align:right}
+.shlist tr:not(.on) input.shp{opacity:.35}

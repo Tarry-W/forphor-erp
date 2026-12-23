@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-21b';
+const APP_VERSION = '2026-12-23';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -792,7 +792,17 @@ function vDrop(m, shopBar) {
 const SHIP_TX = { consign: 'c_out', whole: 'sale', sale: 'sale', drop: 'sale', gift: 'gift' };
 const SHIP_ORDER = ['consign', 'whole', 'sale', 'drop', 'gift'];
 const SHIP_HINT = { consign: '寄售：记为「寄出」，货在店里、卖出前仍属于福图。', whole: '订货：对方直接买货，记为「销售」。', sale: '直营：记为「销售」。', drop: '代发：记为「销售」。', gift: '赠送：记为「赠送」。' };
-const SHIP_FROM0 = { brand: '福图FORPHOR', company: '上海今天每天艺术设计有限公司', addr: '上海市徐汇区岳阳路 197 号华仁大厦 10B', mail: 'hello@forphor.com', by: 'Burke' };
+const SHIP_FROM0 = { brand: '福图FORPHOR', company: '上海今天每天艺术设计有限公司', addr: '上海市徐汇区岳阳路 197 号华仁大厦 10B', mail: 'hello@forphor.com', by: 'Burke', bankName: '', bank: '', account: '', payNote: '' };
+const r2 = v => Math.round(v * 100) / 100;
+const discLabel = r => r >= 1 ? '按零售价' : `结算 ${String(r2(r * 10))} 折`;
+const lineAmt = l => l.sp == null ? 0 : r2(l.sp * Math.max(0, l.qty - (l.sample || 0)));   // 样品不计价
+const shipTotal = s => r2(s.lines.reduce((a, l) => a + lineAmt(l), 0));
+function draftDisc(c) { return ui.sh.disc != null ? ui.sh.disc : c ? rateOf(c) : 1; }
+function lineSP(p, c) {   // 这一单的结算单价：这一行手改的 > 这家店这款的特价 / 特别折扣 > 这一单的折扣 × 零售价
+  const L = ui.sh.lines[p.id] || {}; if (L.p != null) return L.p; if (!c) return null; if (c.type === 'gift') return 0;
+  const o = S.cprice && S.cprice[c.id] && S.cprice[c.id][p.id]; if (o != null) return o;
+  const r = S.crate && S.crate[c.id] && S.crate[c.id][p.id]; return p.price == null ? null : r2(p.price * (r != null ? r : draftDisc(c)));
+}
 const SLOGAN = ['针织福意向往', 'knitted objects for living and wishing'];
 const shipFrom = () => Object.assign({}, SHIP_FROM0, S.shipFrom || {});
 const ships = () => (S.ships = S.ships || []);
@@ -816,43 +826,56 @@ function shipNo(date) {
 }
 function shipFromDraft() {
   const d = ui.sh, c = C(d.ch), to = (c && c.ship) || {};
-  const lines = S.products.filter(p => d.lines[p.id] && d.lines[p.id].q > 0).map(p => ({ pid: p.id, name: printName(p), sku: p.sku || '', barcode: p.barcode || '', price: p.price ?? null, qty: d.lines[p.id].q, sample: d.lines[p.id].s || 0, color: colorOf(p) || '' }));
+  const lines = S.products.filter(p => d.lines[p.id] && d.lines[p.id].q > 0).map(p => ({ pid: p.id, name: printName(p), sku: p.sku || '', barcode: p.barcode || '', price: p.price ?? null, qty: d.lines[p.id].q, sample: d.lines[p.id].s || 0, color: colorOf(p) || '', sp: lineSP(p, c) }));
   return { no: d.no || shipNo(d.date), date: d.date || today(), ch: d.ch, chName: c ? c.name : '', type: c ? c.type : '', via: d.via, track: d.via === '邮寄' ? d.track : '', by: d.by,
-    to: { org: to.org || (c ? c.name : ''), person: to.person || '', phone: to.phone || '', addr: to.addr || '' }, from: shipFrom(), lines };
+    to: { org: to.org || (c ? c.name : ''), person: to.person || '', phone: to.phone || '', addr: to.addr || '' }, from: shipFrom(), lines,
+    disc: draftDisc(c), pay: d.pay != null ? !!d.pay : !!(c && c.type !== 'gift') };
 }
 
 /* A4 版式：每页固定高度，行高固定，按行数分页。第一页带表头信息；最后一页带合计和签收栏 */
 const SH_ROWS = { one: 17, first: 22, mid: 28, last: 23, keep: 3 };   // 每页最多几行；最后一页至少留 3 行和合计、签收栏在一起
-function shipSplit(n) {
-  if (n <= SH_ROWS.one) return [n];
+function shipSplit(n, less = 0) {   // less：印结算和收款信息时，最后一页少放几行
+  const R = { one: SH_ROWS.one - less, first: SH_ROWS.first, mid: SH_ROWS.mid, last: SH_ROWS.last - less, keep: SH_ROWS.keep };
+  if (n <= R.one) return [n];
   const out = []; let left = n, first = true;
   while (left > 0) {
-    const capLast = first ? SH_ROWS.one : SH_ROWS.last, cap = first ? SH_ROWS.first : SH_ROWS.mid;
+    const capLast = first ? R.one : R.last, cap = first ? R.first : R.mid;
     if (left <= capLast) { out.push(left); break; }
-    const take = Math.min(cap, left - SH_ROWS.keep); out.push(take); left -= take; first = false;
+    const take = Math.min(cap, left - R.keep); out.push(take); left -= take; first = false;
   }
   return out;
 }
 function shipHTML(s) {
-  const f = s.from || shipFrom(), t = s.to || {}, n = s.lines.length, split = shipSplit(n), N = split.length;
+  const f = s.from || shipFrom(), t = s.to || {}, n = s.lines.length, pay = !!s.pay, split = shipSplit(n, pay ? 3 : 0), N = split.length;
   const pcs = s.lines.reduce((a, l) => a + l.qty, 0), tot = s.lines.reduce((a, l) => a + (l.price != null ? l.price * l.qty : 0), 0);
-  const note = s.type === 'consign' ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : '收货请当面核对数量，如有差异请尽快联系我们。';
+  const cs = s.type === 'consign', st = pay ? shipTotal(s) : 0, odd = pay && s.lines.some(l => l.sp != null && l.price != null && Math.abs(l.sp - l.price * s.disc) > 0.011);
+  const note = cs ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : pay ? `收货请当面核对数量，如有差异请尽快联系我们。付款时请备注单号 ${s.no}。` : '收货请当面核对数量，如有差异请尽快联系我们。';
   const person = [t.person, t.phone].filter(Boolean).map(esc).join('　');
   const head = `<div class="pp-hd"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"><small>${SLOGAN[0]}<em>${SLOGAN[1]}</em></small></div><div class="pp-t"><b>出货单</b><span>Packing List</span></div></div><div class="pp-rule"></div>
     <div class="pp-meta"><div class="no"><span class="lab">单号</span><b>${esc(s.no)}</b></div><div><span class="lab">发货日期</span><b>${esc(s.date)}</b></div><div><span class="lab">出货类型</span><b>${esc(CH_TYPES[s.type] || '—')}</b></div><div><span class="lab">寄送方式 / 单号</span><b>${esc([s.via, s.track].filter(Boolean).join(' ') || '—')}</b></div></div>
-    <div class="pp-party"><div><div class="v"><span>发</span><span>货</span></div><div class="c"><b>${esc(f.brand)}</b><span class="ln">${esc(f.company)}</span><i class="ad">${esc(f.addr)}</i><i class="ln">${esc(f.mail)}</i></div></div><div><div class="v"><span>收</span><span>货</span></div><div class="c"><b>${esc(t.org || '—')}</b>${person ? `<span class="ln">${person}</span>` : ''}<i class="ad">${esc(t.addr)}</i></div></div></div>`;
+    <div class="pp-party"><div><div class="v"><span>发</span><span>货</span></div><div class="c"><b>${esc(f.brand)}</b><span class="ln">${esc(f.company)}</span><i class="ad">${esc(f.addr)}</i><i class="ln">${esc(f.mail)}</i></div></div><div><div class="v"><span>收</span><span>货</span></div><div class="c"><b>${esc(t.org || '—')}</b>${person ? `<span class="ln">${person}</span>` : ''}${t.addr ? `<i class="ad">${esc(t.addr)}</i>` : ''}</div></div></div>`;
   const cont = `<div class="pp-hd sm"><div class="pp-logo"><img src="assets/logo-en.svg" alt="FORPHOR"></div><div class="pp-t"><b>出货单</b><span>${esc(s.no)}　续</span></div></div><div class="pp-rule"></div>`;
-  const row = (l, i) => `<tr><td class="i">${i}</td><td class="nm"><span class="sw" style="${l.color ? 'background:' + l.color : ''}"></span>${esc(l.name)}</td><td class="code">${esc(l.sku || '—')}</td><td class="bc">${esc(l.barcode)}</td><td class="r">${fmt0(l.price)}</td><td class="q">${l.qty}</td><td class="nt">${l.sample ? '含样品 ' + l.sample : ''}</td></tr>`;
-  const cols = '<colgroup><col style="width:8mm"><col><col style="width:30mm"><col style="width:35mm"><col style="width:18mm"><col style="width:13mm"><col style="width:22mm"></colgroup>';
-  const th = '<thead><tr><th class="i">序</th><th>品名</th><th>款号</th><th>条码</th><th class="r">零售价</th><th class="r">数量</th><th>备注</th></tr></thead>';
-  const tf = `<tfoot><tr><td></td><td>合计</td><td colspan="2">${n}<span class="s">款</span>${pcs}<span class="s">件</span></td><td class="r" colspan="2">¥ ${fmt0(tot)}</td><td class="nt">零售总额</td></tr></tfoot>`;
-  const foot = `<div class="pp-foot"><p class="pp-note">${note}</p><div class="pp-sign"><div><span class="lab">发货人</span><b>${esc(s.by)}</b></div><div><span class="lab">收货人签字</span></div><div><span class="lab">签收日期</span></div></div></div>`;
+  const nt = l => l.sample ? (pay ? `样品 ${l.sample} 不计价` : `含样品 ${l.sample}`) : '';
+  const row = (l, i) => pay
+    ? `<tr><td class="i">${i}</td><td class="nm"><span class="sw" style="${l.color ? 'background:' + l.color : ''}"></span>${esc(l.name)}</td><td class="code">${esc(l.sku || '—')}</td><td class="bc">${esc(l.barcode)}</td><td class="r">${fmt0(l.price)}</td><td class="r sp">${fmt0(l.sp)}</td><td class="q">${l.qty}</td><td class="r amt">${l.sp != null ? fmt0(lineAmt(l)) : ''}</td><td class="nt">${nt(l)}</td></tr>`
+    : `<tr><td class="i">${i}</td><td class="nm"><span class="sw" style="${l.color ? 'background:' + l.color : ''}"></span>${esc(l.name)}</td><td class="code">${esc(l.sku || '—')}</td><td class="bc">${esc(l.barcode)}</td><td class="r">${fmt0(l.price)}</td><td class="q">${l.qty}</td><td class="nt">${nt(l)}</td></tr>`;
+  const cols = pay ? '<colgroup><col style="width:7mm"><col><col style="width:23mm"><col style="width:25mm"><col style="width:13mm"><col style="width:14mm"><col style="width:10mm"><col style="width:17mm"><col style="width:22mm"></colgroup>'
+    : '<colgroup><col style="width:8mm"><col><col style="width:30mm"><col style="width:35mm"><col style="width:18mm"><col style="width:13mm"><col style="width:22mm"></colgroup>';
+  const th = pay ? '<thead><tr><th class="i">序</th><th>品名</th><th>款号</th><th>条码</th><th class="r">零售价</th><th class="r">结算价</th><th class="r">数量</th><th class="r">金额</th><th>备注</th></tr></thead>'
+    : '<thead><tr><th class="i">序</th><th>品名</th><th>款号</th><th>条码</th><th class="r">零售价</th><th class="r">数量</th><th>备注</th></tr></thead>';
+  const disc = s.disc != null ? `${discLabel(s.disc)}${odd ? '（个别款另议）' : ''}` : '';
+  const tf = pay
+    ? `<tfoot><tr><td></td><td>合计</td><td colspan="2">${n}<span class="s">款</span>${pcs}<span class="s">件</span></td><td class="r" colspan="3"><span class="s">零售总额</span>¥ ${fmt0(tot)}</td><td colspan="2" class="nt">${esc(disc)}</td></tr>
+       <tr class="pay"><td></td><td colspan="3">${cs ? '结算参考　<span class="s">按每月实际售出结算</span>' : '结算金额'}</td><td class="r" colspan="4">¥ ${fmt0(st)}</td><td class="nt">${cs ? '参考' : '应付'}</td></tr></tfoot>`
+    : `<tfoot><tr><td></td><td>合计</td><td colspan="2">${n}<span class="s">款</span>${pcs}<span class="s">件</span></td><td class="r" colspan="2">¥ ${fmt0(tot)}</td><td class="nt">零售总额</td></tr></tfoot>`;
+  const bank = pay && (f.bankName || f.bank || f.account) ? `<div class="pp-meta pp-pay"><div><span class="lab">收款户名</span><b>${esc(f.bankName || f.company)}</b></div><div><span class="lab">开户银行</span><b>${esc(f.bank || '—')}</b></div><div><span class="lab">银行账号</span><b>${esc(f.account || '—')}</b></div></div>${f.payNote ? `<p class="pp-paynote">${esc(f.payNote)}</p>` : ''}` : '';
+  const foot = `<div class="pp-foot">${bank}<p class="pp-note">${note}</p><div class="pp-sign"><div><span class="lab">发货人</span><b>${esc(s.by)}</b></div><div><span class="lab">收货人签字</span></div><div><span class="lab">签收日期</span></div></div></div>`;
   let i0 = 0, html = '';
   split.forEach((k, pi) => {
     const last = pi === N - 1;
-    const rows = s.lines.slice(i0, i0 + k).map((l, j) => row(l, i0 + j + 1)).join('') || '<tr class="none"><td></td><td colspan="6">还没有填出货数量</td></tr>';
+    const rows = s.lines.slice(i0, i0 + k).map((l, j) => row(l, i0 + j + 1)).join('') || `<tr class="none"><td></td><td colspan="${pay ? 8 : 6}">还没有填出货数量</td></tr>`;
     i0 += k;
-    html += `<div class="pp">${pi ? cont : head}<table class="pp-tb">${cols}${th}<tbody>${rows}</tbody>${last ? tf : ''}</table>${last ? foot : ''}<div class="pp-colo"><span>${esc(f.brand)}　forphor.com</span><span>${esc(s.no)}　第 ${pi + 1} / ${N} 页</span></div></div>`;
+    html += `<div class="pp ${pay ? 'paid' : ''}">${pi ? cont : head}<table class="pp-tb">${cols}${th}<tbody>${rows}</tbody>${last ? tf : ''}</table>${last ? foot : ''}<div class="pp-colo"><span>${esc(f.brand)}　forphor.com</span><span>${esc(s.no)}　第 ${pi + 1} / ${N} 页</span></div></div>`;
   });
   return html;
 }
@@ -907,47 +930,51 @@ function logoPNG() {
 async function shipXLSX(s) {
   await loadLib('assets/exceljs.min.js', () => window.ExcelJS);
   const f = s.from || shipFrom(), t = s.to || {}, n = s.lines.length, pcs = s.lines.reduce((a, l) => a + l.qty, 0), tot = s.lines.reduce((a, l) => a + (l.price != null ? l.price * l.qty : 0), 0);
+  const pay = !!s.pay, cs = s.type === 'consign';
   const INK = 'FF161616', MUTE = 'FF6F6A60', DARK = 'FF3A3833', GROUND = 'FFE8E4DA', FONT = 'PingFang SC';
   const wb = new window.ExcelJS.Workbook(); wb.creator = f.brand; wb.created = new Date();
   const ws = wb.addWorksheet('出货单', { views: [{ showGridLines: false }], pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.55, right: 0.55, top: 0.55, bottom: 0.75, header: 0.3, footer: 0.35 } } });
   ws.headerFooter.oddFooter = `&L&8${f.brand}　forphor.com&R&8${s.no}　第 &P / &N 页`;
-  ws.columns = [5, 34, 13, 4, 17, 10, 8, 13].map(width => ({ width }));   // 序 品名 款号(C:D) 条码 零售价 数量 备注；D 窄列 = 「收货」竖条
+  // 列：序 品名 款号(C:D) 条码 零售价 [结算价] 数量 [金额] 备注；D 窄列 = 「收货」竖条
+  const W = pay ? [5, 30, 12, 4, 15, 9, 9, 7, 11, 12] : [5, 34, 13, 4, 17, 10, 8, 13];
+  ws.columns = W.map(width => ({ width }));
+  const cols = 'ABCDEFGHIJ'.slice(0, W.length).split(''), L = cols[cols.length - 1], K = pay ? { pr: 'F', sp: 'G', q: 'H', amt: 'I', nt: 'J' } : { pr: 'F', q: 'G', nt: 'H' };
   const side = st => ({ style: st, color: { argb: INK } });
   const cell = (ref, v, o = {}) => { const c = ws.getCell(ref); if (v !== undefined) c.value = v; c.font = Object.assign({ name: FONT, size: 9, color: { argb: INK } }, o.font || {}); c.alignment = Object.assign({ vertical: 'middle' }, o.al || {}); if (o.fill) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: o.fill } }; if (o.fmt) c.numFmt = o.fmt; return c; };
-  const span = (range, v, o) => { ws.mergeCells(range); return cell(range.split(':')[0], v, o); };
-  const cols = 'ABCDEFGH'.split('');
+  const span = (range, v, o) => { if (range.includes(':') && range.split(':')[0] !== range.split(':')[1]) ws.mergeCells(range); return cell(range.split(':')[0], v, o); };
   const line = (r, from, to, where, st = 'thin') => { for (let i = cols.indexOf(from); i <= cols.indexOf(to); i++) { const c = ws.getCell(cols[i] + r); c.border = Object.assign({}, c.border, { [where]: side(st) }); } };
   const vline = (col, r1, r2, where = 'left', st = 'thin') => { for (let r = r1; r <= r2; r++) { const c = ws.getCell(col + r); c.border = Object.assign({}, c.border, { [where]: side(st) }); } };
   const H = (r, h) => { ws.getRow(r).height = h; };
+  const lab = { font: { size: 6.5, color: { argb: MUTE } }, al: { vertical: 'bottom' } }, val = { font: { size: 10 } };
+  const right3 = cols[cols.length - 3] + '%:' + L + '%';
   // 抬头
   H(1, 30); H(2, 12); H(3, 14); H(4, 5);
   const logo = await logoPNG();
   if (logo) ws.addImage(wb.addImage({ base64: logo.data, extension: 'png' }), { tl: { col: 0.05, row: 0.35 }, ext: { width: 166, height: Math.round(166 * logo.h / logo.w) } });
   else span('A1:C1', f.brand, { font: { size: 16, bold: true } });
-  span('F1:H1', '出货单', { font: { size: 20, bold: true }, al: { horizontal: 'right', vertical: 'bottom' } });
-  span('F2:H2', 'Packing List', { font: { size: 7, color: { argb: MUTE } }, al: { horizontal: 'right', vertical: 'top' } });
+  span(right3.replace(/%/g, 1), '出货单', { font: { size: 20, bold: true }, al: { horizontal: 'right', vertical: 'bottom' } });
+  span(right3.replace(/%/g, 2), 'Packing List', { font: { size: 7, color: { argb: MUTE } }, al: { horizontal: 'right', vertical: 'top' } });
   span('A3:E3', `${SLOGAN[0]}　${SLOGAN[1]}`, { font: { size: 7, color: { argb: MUTE } } });
-  line(4, 'A', 'H', 'bottom', 'medium');
+  line(4, 'A', L, 'bottom', 'medium');
   // 单号 / 日期 / 类型 / 寄送
   H(5, 14); H(6, 22);
-  const lab = { font: { size: 6.5, color: { argb: MUTE } }, al: { vertical: 'bottom' } }, val = { font: { size: 10 } };
-  span('A5:B5', '单号', lab); span('C5:D5', '发货日期', lab); cell('E5', '出货类型', lab); span('F5:H5', '寄送方式 / 单号', lab);
-  span('A6:B6', s.no, { font: { size: 12, bold: true } }); span('C6:D6', s.date, val); cell('E6', CH_TYPES[s.type] || '—', val); span('F6:H6', [s.via, s.track].filter(Boolean).join(' ') || '—', val);
-  for (const c of ['C', 'E', 'F']) vline(c, 5, 6); line(6, 'A', 'H', 'bottom');
+  span('A5:B5', '单号', lab); span('C5:D5', '发货日期', lab); cell('E5', '出货类型', lab); span(`F5:${L}5`, '寄送方式 / 单号', lab);
+  span('A6:B6', s.no, { font: { size: 12, bold: true } }); span('C6:D6', s.date, val); cell('E6', CH_TYPES[s.type] || '—', val); span(`F6:${L}6`, [s.via, s.track].filter(Boolean).join(' ') || '—', val);
+  for (const c of ['C', 'E', 'F']) vline(c, 5, 6); line(6, 'A', L, 'bottom');
   // 发货 / 收货
   for (let r = 7; r <= 10; r++) H(r, r === 7 ? 20 : 16);
   const v = { font: { size: 9, bold: true }, al: { horizontal: 'center', vertical: 'middle', wrapText: true }, fill: GROUND };
   span('A7:A10', '发\n货', v); span('D7:D10', '收\n货', v);
   span('B7:C7', f.brand, { font: { size: 10.5, bold: true }, al: { indent: 1 } }); span('B8:C8', f.company, { font: { size: 8.5 }, al: { indent: 1 } });
   span('B9:C9', f.addr, { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1, shrinkToFit: true } }); span('B10:C10', f.mail, { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1 } });
-  span('E7:H7', t.org || '—', { font: { size: 10.5, bold: true }, al: { indent: 1 } }); span('E8:H8', [t.person, t.phone].filter(Boolean).join('　'), { font: { size: 8.5 }, al: { indent: 1 } });
-  span('E9:H10', t.addr || '', { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1, vertical: 'top', wrapText: true } });
-  vline('B', 7, 10); vline('D', 7, 10); vline('E', 7, 10); line(10, 'A', 'H', 'bottom');
+  span(`E7:${L}7`, t.org || '—', { font: { size: 10.5, bold: true }, al: { indent: 1 } }); span(`E8:${L}8`, [t.person, t.phone].filter(Boolean).join('　'), { font: { size: 8.5 }, al: { indent: 1 } });
+  span(`E9:${L}10`, t.addr || '', { font: { size: 8.5, color: { argb: MUTE } }, al: { indent: 1, vertical: 'top', wrapText: true } });
+  vline('B', 7, 10); vline('D', 7, 10); vline('E', 7, 10); line(10, 'A', L, 'bottom');
   // 明细
   H(11, 16); const r0 = 12; H(r0, 22);
-  const th = { font: { size: 8, bold: true }, fill: GROUND };
-  cell('A' + r0, '序', Object.assign({}, th, { al: { horizontal: 'center' } })); cell('B' + r0, '品名', Object.assign({}, th, { al: { indent: 1 } })); span(`C${r0}:D${r0}`, '款号', Object.assign({}, th, { al: { indent: 1 } }));
-  cell('E' + r0, '条码', Object.assign({}, th, { al: { indent: 1 } })); cell('F' + r0, '零售价', Object.assign({}, th, { al: { horizontal: 'right', indent: 1 } })); cell('G' + r0, '数量', Object.assign({}, th, { al: { horizontal: 'right', indent: 1 } })); cell('H' + r0, '备注', Object.assign({}, th, { al: { indent: 1 } }));
+  const th = (ref, txt, al = { indent: 1 }) => cell(ref, txt, { font: { size: 8, bold: true }, fill: GROUND, al });
+  th('A' + r0, '序', { horizontal: 'center' }); th('B' + r0, '品名'); span(`C${r0}:D${r0}`, '款号', { font: { size: 8, bold: true }, fill: GROUND, al: { indent: 1 } }); th('E' + r0, '条码');
+  th(K.pr + r0, '零售价', { horizontal: 'right', indent: 1 }); if (pay) th(K.sp + r0, '结算价', { horizontal: 'right', indent: 1 }); th(K.q + r0, '数量', { horizontal: 'right', indent: 1 }); if (pay) th(K.amt + r0, '金额', { horizontal: 'right', indent: 1 }); th(K.nt + r0, '备注');
   let r = r0;
   s.lines.forEach((l, i) => {
     r++; H(r, 23);
@@ -956,26 +983,48 @@ async function shipXLSX(s) {
     cell('B' + r, hex ? { richText: [{ text: '■ ', font: { name: FONT, size: 9, color: { argb: hex } } }, { text: l.name, font: { name: FONT, size: 8.6, color: { argb: INK } } }] } : l.name, { font: { size: 8.6 }, al: { indent: 1 } });
     span(`C${r}:D${r}`, l.sku || '—', { font: { size: 8 }, al: { indent: 1 } });
     cell('E' + r, l.barcode || '', { font: { size: 7.6, color: { argb: DARK } }, al: { indent: 1 } });
-    cell('F' + r, l.price != null ? l.price : '', { font: { size: 8.6 }, al: { horizontal: 'right', indent: 1 }, fmt: '#,##0.##' });
-    cell('G' + r, l.qty, { font: { size: 11, bold: true }, al: { horizontal: 'right', indent: 1 } });
-    cell('H' + r, l.sample ? '含样品 ' + l.sample : '', { font: { size: 7.6, color: { argb: MUTE } }, al: { indent: 1 } });
+    cell(K.pr + r, l.price != null ? l.price : '', { font: { size: 8.6 }, al: { horizontal: 'right', indent: 1 }, fmt: '#,##0.##' });
+    if (pay) cell(K.sp + r, l.sp != null ? l.sp : '', { font: { size: 8.6 }, al: { horizontal: 'right', indent: 1 }, fmt: '#,##0.00' });
+    cell(K.q + r, l.qty, { font: { size: 11, bold: true }, al: { horizontal: 'right', indent: 1 } });
+    if (pay) cell(K.amt + r, l.sp != null ? lineAmt(l) : '', { font: { size: 8.6 }, al: { horizontal: 'right', indent: 1 }, fmt: '#,##0.00' });
+    cell(K.nt + r, l.sample ? `含样品 ${l.sample}${pay ? ' · 不计价' : ''}` : '', { font: { size: 7.6, color: { argb: MUTE } }, al: { indent: 1 } });
   });
-  r++; H(r, 26); const rt = r;
   const tf = { font: { size: 9, bold: true }, fill: GROUND };
+  r++; H(r, 26);
   cell('A' + r, '', tf); cell('B' + r, '合计', Object.assign({}, tf, { al: { indent: 1 } }));
   span(`C${r}:E${r}`, `${n} 款　${pcs} 件`, Object.assign({}, tf, { al: { indent: 1 } }));
-  span(`F${r}:G${r}`, `¥ ${fmt0(tot)}`, Object.assign({}, tf, { al: { horizontal: 'right', indent: 1 } }));
-  cell('H' + r, '零售总额', Object.assign({}, tf, { font: { size: 8, bold: true, color: { argb: MUTE } }, al: { indent: 1 } }));
-  for (let y = r0; y <= rt; y++) { line(y, 'A', 'H', 'top'); line(y, 'A', 'H', 'bottom'); for (const c of ['A', 'B', 'C', 'E', 'F', 'G', 'H']) vline(c, y, y); vline('H', y, y, 'right'); }
+  if (pay) {
+    span(`F${r}:H${r}`, `零售总额　¥ ${fmt0(tot)}`, Object.assign({}, tf, { al: { horizontal: 'right', indent: 1 } }));
+    const odd = s.lines.some(l => l.sp != null && l.price != null && Math.abs(l.sp - l.price * s.disc) > 0.011);
+    span(`I${r}:J${r}`, s.disc != null ? discLabel(s.disc) + (odd ? '（个别款另议）' : '') : '', Object.assign({}, tf, { font: { size: 8, bold: true, color: { argb: MUTE } }, al: { indent: 1 } }));
+    r++; H(r, 28);
+    cell('A' + r, '', tf); span(`B${r}:E${r}`, cs ? '结算参考（按每月实际售出结算）' : '结算金额', Object.assign({}, tf, { font: { size: 10, bold: true }, al: { indent: 1 } }));
+    span(`F${r}:I${r}`, shipTotal(s), Object.assign({}, tf, { font: { size: 12, bold: true }, al: { horizontal: 'right', indent: 1 }, fmt: '"¥ "#,##0.00' }));
+    cell('J' + r, cs ? '参考' : '应付', Object.assign({}, tf, { font: { size: 8, bold: true, color: { argb: MUTE } }, al: { indent: 1 } }));
+  } else {
+    span(`F${r}:G${r}`, `¥ ${fmt0(tot)}`, Object.assign({}, tf, { al: { horizontal: 'right', indent: 1 } }));
+    cell('H' + r, '零售总额', Object.assign({}, tf, { font: { size: 8, bold: true, color: { argb: MUTE } }, al: { indent: 1 } }));
+  }
+  const rt = r, inner = pay ? ['A', 'B', 'C', 'E', 'F', 'G', 'H', 'I', 'J'] : ['A', 'B', 'C', 'E', 'F', 'G', 'H'];
+  for (let y = r0; y <= rt; y++) { line(y, 'A', L, 'top'); line(y, 'A', L, 'bottom'); for (const c of inner) vline(c, y, y); vline(L, y, y, 'right'); }
+  // 收款账户
+  if (pay && (f.bankName || f.bank || f.account)) {
+    r += 2; H(r - 1, 14); H(r, 14); H(r + 1, 22);
+    span(`A${r}:C${r}`, '收款户名', lab); span(`D${r}:F${r}`, '开户银行', lab); span(`G${r}:${L}${r}`, '银行账号', lab);
+    span(`A${r + 1}:C${r + 1}`, f.bankName || f.company, val); span(`D${r + 1}:F${r + 1}`, f.bank || '—', val); span(`G${r + 1}:${L}${r + 1}`, f.account || '—', { font: { size: 10, bold: true } });
+    line(r, 'A', L, 'top'); line(r + 1, 'A', L, 'bottom'); vline('D', r, r + 1); vline('G', r, r + 1);
+    r++;
+    if (f.payNote) { r++; H(r, 16); span(`A${r}:${L}${r}`, f.payNote, { font: { size: 7.6, color: { argb: MUTE } } }); }
+  }
   // 备注、签收
   r += 2; H(r - 1, 18); H(r, 30);
-  span(`A${r}:H${r}`, s.type === 'consign' ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : '收货请当面核对数量，如有差异请尽快联系我们。', { font: { size: 7.6, color: { argb: DARK } }, al: { indent: 1, wrapText: true } });
+  span(`A${r}:${L}${r}`, cs ? '寄售货品在售出前归福图所有，按月结算。收货请当面核对数量。' : pay ? `收货请当面核对数量，如有差异请尽快联系我们。付款时请备注单号 ${s.no}。` : '收货请当面核对数量，如有差异请尽快联系我们。', { font: { size: 7.6, color: { argb: DARK } }, al: { indent: 1, wrapText: true } });
   vline('A', r, r, 'left', 'medium');
   r += 2; H(r - 1, 10); H(r, 14); H(r + 1, 34);
-  span(`A${r}:B${r}`, '发货人', lab); span(`C${r}:E${r}`, '收货人签字', lab); span(`F${r}:H${r}`, '签收日期', lab);
-  span(`A${r + 1}:B${r + 1}`, s.by || '', { font: { size: 10.5 }, al: { vertical: 'top' } }); span(`C${r + 1}:E${r + 1}`, ''); span(`F${r + 1}:H${r + 1}`, '');
-  line(r, 'A', 'H', 'top'); line(r + 1, 'A', 'H', 'bottom'); vline('C', r, r + 1); vline('F', r, r + 1);
-  ws.pageSetup.printArea = `A1:H${r + 1}`; ws.pageSetup.printTitlesRow = `${r0}:${r0}`;
+  span(`A${r}:B${r}`, '发货人', lab); span(`C${r}:E${r}`, '收货人签字', lab); span(`F${r}:${L}${r}`, '签收日期', lab);
+  span(`A${r + 1}:B${r + 1}`, s.by || '', { font: { size: 10.5 }, al: { vertical: 'top' } }); span(`C${r + 1}:E${r + 1}`, ''); span(`F${r + 1}:${L}${r + 1}`, '');
+  line(r, 'A', L, 'top'); line(r + 1, 'A', L, 'bottom'); vline('C', r, r + 1); vline('F', r, r + 1);
+  ws.pageSetup.printArea = `A1:${L}${r + 1}`; ws.pageSetup.printTitlesRow = `${r0}:${r0}`;
   const buf = await wb.xlsx.writeBuffer();
   saveBlob(shipName(s) + '.xlsx', new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
 }
@@ -1008,7 +1057,15 @@ function shipCSV(s) {
 /* 出货页 */
 function shipSum() {
   const s = shipFromDraft(), pcs = s.lines.reduce((a, l) => a + l.qty, 0);
-  return s.lines.length ? `已选 <b>${s.lines.length}</b> 款 <b>${pcs}</b> 件　·　单号 ${esc(s.no)}` : '还没有填出货数量';
+  return s.lines.length ? `已选 <b>${s.lines.length}</b> 款 <b>${pcs}</b> 件${s.pay ? `　·　结算 <b>${money(shipTotal(s))}</b>` : ''}　·　单号 ${esc(s.no)}` : '还没有填出货数量';
+}
+function shipPaySec(c) {   // 出货页的「结算」一栏
+  const d = ui.sh, disc = draftDisc(c), pay = d.pay != null ? !!d.pay : !!(c && c.type !== 'gift'), f = shipFrom(), cs = c && c.type === 'consign';
+  return `<div class="shsec"><h3>结算<span class="hint">${c ? `默认按「渠道」页这家店的比例（福图拿 ${Math.round(rateOf(c) * 100)}%）；个别款的特价在下面产品行的「结算价」里改` : '选了店铺才有'}</span></h3>
+    <div class="shf"><label>结算折扣<span class="pctin"><input id="shdisc" type="number" min="0" max="100" step="0.5" value="${r2(disc * 100)}" ${c ? '' : 'disabled'}> %<em>${c ? discLabel(disc) : ''}</em></span></label>
+    <label class="chk"><input type="checkbox" id="shpay" ${pay ? 'checked' : ''} ${c ? '' : 'disabled'}> 出货单上印结算金额${f.account ? '和收款账户' : ''}</label>
+    ${d.disc != null && c ? '<button class="link" data-act="shdisc0">恢复默认</button>' : ''}</div>
+    ${cs ? '<p class="hint">寄售：出货单上印的是「结算参考」，实际按每月售出结算。</p>' : ''}${!f.account ? '<p class="hint">收款账户还没填：到「设置 → 出货单」填一次，以后每张单子底部都会印上。</p>' : ''}</div>`;
 }
 function shipRefresh() {
   const el = $('#shprev'); if (el) el.innerHTML = shipHTML(shipFromDraft());
@@ -1026,18 +1083,19 @@ function vShip() {
   const cats = [...viewState().catOrder.filter(x => list.some(p => (p.cat || '') === x)), ...new Set(list.map(p => p.cat || '').filter(x => !viewState().catOrder.includes(x)))];
   let rows = '';
   for (const cat of cats) {
-    rows += `<tr class="cat"><td colspan="5">${esc(cat || '未分类')}</td></tr>`;
+    rows += `<tr class="cat"><td colspan="6">${esc(cat || '未分类')}</td></tr>`;
     for (const [series, ps] of groups(list.filter(p => (p.cat || '') === cat))) {
-      rows += `<tr class="grp"><td colspan="5">${esc(series || '未分类')}</td></tr>`;
+      rows += `<tr class="grp"><td colspan="6">${esc(series || '未分类')}</td></tr>`;
       for (const p of ps) {
         const L = d.lines[p.id] || {}, wh = m[p.id].wh;
         rows += `<tr class="${picked(p) ? 'on' : ''}" data-row="${p.id}"><td class="nm" style="${swatch(p)}">${esc(p.name)}</td><td class="sku">${esc(p.sku)}</td><td class="n ${wh <= 0 ? 'zero' : ''}">${wh}</td>
           <td class="ed"><span class="stp2"><button data-act="shstep" data-spid="${p.id}" data-d="-1" tabindex="-1">－</button><input class="shq" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.q || ''}"><button data-act="shstep" data-spid="${p.id}" data-d="1" tabindex="-1">＋</button></span></td>
-          <td class="ed"><input class="shs" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.s || ''}" placeholder=""></td></tr>`;
+          <td class="ed"><input class="shs" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.s || ''}" placeholder=""></td>
+          <td class="ed n"><input class="shp" data-spid="${p.id}" type="number" min="0" step="0.01" inputmode="decimal" value="${L.p != null ? L.p : ''}" placeholder="${picked(p) ? fmt0(lineSP(Object.assign({}, p), c) ?? '') : ''}" title="这一单这款的结算单价；空着 = 按折扣自动算"></td></tr>`;
       }
     }
   }
-  const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr><td><b>${esc(s.no)}</b></td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
+  const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr><td><b>${esc(s.no)}</b></td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td class="n">${s.pay ? money(shipTotal(s)) : '—'}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
     <td class="shbtns"><button class="sm" data-act="shpdf" data-id="${s.id}">PDF</button> <button class="sm" data-act="shxls" data-id="${s.id}">Excel</button> <button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
   const done = ui.shDone && ships().find(x => x.id === ui.shDone);
   return `${done ? shipDoneHTML(done) : ''}<p class="note">① 选店铺　② 填出货数量　③ 点「出库」：库存页自动扣减，不用再录一遍；然后下载 PDF 或 Excel 出货单。出货记录存在 GitHub 数据里，两台电脑都能看到、都能下载。发错了在最下面撤销整单。</p>
@@ -1045,20 +1103,21 @@ function vShip() {
     <div class="shsec"><h3>店铺</h3><div class="chipset">${chips}</div><p class="hint">${c ? SHIP_HINT[c.type] || '' : '选一家店，收货信息会自动带出来。'}</p></div>
     <div class="shsec"><h3>收货信息<span class="hint">第一次填好，下次选这家店会自动带出</span></h3><div class="shf">${toF('org', '收货方', 'w2')}${toF('person', '收件人')}${toF('phone', '电话')}${toF('addr', '地址', 'w4')}</div></div>
     <div class="shsec"><h3>寄送</h3><div class="shf"><label>发货日期<input type="date" id="shdate" value="${esc(d.date)}"></label><label>寄送方式<select id="shvia">${SHIP_VIA.map(x => `<option ${x === d.via ? 'selected' : ''}>${x}</option>`).join('')}</select></label><label id="shtrackl" ${d.via === '邮寄' ? '' : 'hidden'}>快递单号<input id="shtrack" value="${esc(d.track)}" placeholder="发出后再填也可以"></label><label>发货人<select id="shby">${[...new Set([...USERS, d.by].filter(Boolean))].map(u => `<option ${u === d.by ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label></div></div>
+    ${shipPaySec(c)}
     <div class="shsec"><h3>产品<input type="search" id="shfind" placeholder="搜索名称 / 款号 / 条码" value="${esc(d.find)}"></h3>
-      <div class="wrap shlist"><table><thead><tr><th>产品</th><th>款号</th><th class="n">本仓</th><th>出货数量</th><th>其中样品</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="empty">没有符合的产品</td></tr>'}</tbody></table></div></div>
+      <div class="wrap shlist"><table><thead><tr><th>产品</th><th>款号</th><th class="n">本仓</th><th>出货数量</th><th>其中样品</th><th class="n">结算价</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">没有符合的产品</td></tr>'}</tbody></table></div></div>
     <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span><button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库</button><p class="msg" id="shmsg2"></p></div>
     <div class="tools"><button data-act="shfile">导入出货单 Excel / CSV</button><input type="file" id="shfile" accept=".csv,.xlsx,.xls,text/csv" hidden><span class="hint">下载的 Excel 出货单、或自己在 Excel 里做的单子都能导进来，核对后再点「出库」。</span></div><p class="msg" id="shmsg"></p>
   </div>
   <div class="shr"><p class="hint">打印预览（A4）</p><div class="shprev" id="shprev">${shipHTML(shipFromDraft())}</div></div></div>
   <h3 class="sub">出货记录</h3>
-  <div class="wrap"><table><thead><tr><th>单号</th><th>日期</th><th>店铺</th><th>类型</th><th class="n">款</th><th class="n">件</th><th>发货人</th><th>寄送</th><th></th></tr></thead><tbody>${recs || '<tr><td colspan="9" class="empty">还没有出货记录</td></tr>'}</tbody></table></div>`;
+  <div class="wrap"><table><thead><tr><th>单号</th><th>日期</th><th>店铺</th><th>类型</th><th class="n">款</th><th class="n">件</th><th class="n">结算</th><th>发货人</th><th>寄送</th><th></th></tr></thead><tbody>${recs || '<tr><td colspan="10" class="empty">还没有出货记录</td></tr>'}</tbody></table></div>`;
 }
 function shipSet(pid, k, v) {
   const L = ui.sh.lines[pid] || (ui.sh.lines[pid] = { q: 0, s: 0 });
   L[k] = Math.max(0, parseInt(v, 10) || 0);
   if (!L.q && !L.s) delete ui.sh.lines[pid];
-  const tr = $(`#view tr[data-row="${pid}"]`); if (tr) tr.classList.toggle('on', !!(L.q > 0));
+  const tr = $(`#view tr[data-row="${pid}"]`); if (tr) { tr.classList.toggle('on', !!(L.q > 0)); const pi = tr.querySelector('input.shp'); if (pi) pi.placeholder = L.q > 0 ? fmt0(lineSP(P(pid), C(ui.sh.ch)) ?? '') : ''; }
   shipRefresh();
 }
 function shipGo(btn) {
@@ -1129,12 +1188,13 @@ function shipImport(rows, src) {
   const nos = [...new Set(body.map(r => v(r, 'no')).filter(Boolean))];
   if (nos.length > 1) { say(`这个文件里有 ${nos.length} 张出货单（${nos.join('、')}），一次只能导入一张。`); return; }
   const meta = shipMeta(rows), no = nos[0] || meta.no || '';
+  const spCol = rows[hi].findIndex(x => /结算价|结算单价/.test(String(x)));
   if (no && ships().some(s => s.no === no)) { say(`${no} 已经出库过了，不会重复导入。`); return; }
   const lines = {}, miss = [];
   for (const r of body) {
     const p = shipMatch(v(r, 'pid'), v(r, 'sku'), v(r, 'name'), v(r, 'bc'));
     if (!p) { miss.push(v(r, 'name') || v(r, 'sku') || v(r, 'bc') || '（空行）'); continue; }
-    const L = lines[p.id] || (lines[p.id] = { q: 0, s: 0 }), rs = /含\s*(\d+)\s*件?\s*样品/.exec(v(r, 'rm')); L.q += toNum(v(r, 'qty')) || 0; L.s += toNum(v(r, 'smp')) || (rs ? Number(rs[1]) : 0);
+    const L = lines[p.id] || (lines[p.id] = { q: 0, s: 0 }), rs = /含\s*(\d+)\s*件?\s*样品/.exec(v(r, 'rm')); L.q += toNum(v(r, 'qty')) || 0; if (spCol >= 0) { const spv = toNum(r[spCol]); if (spv > 0) L.p = spv; } L.s += toNum(v(r, 'smp')) || (rs ? Number(rs[1]) : 0);
   }
   const first = body[0], chv = v(first, 'ch') || meta.org || '';
   const ch = chv ? (S.channels.find(c => c.name === chv) || S.channels.find(c => c.ship && c.ship.org === chv) || S.channels.find(c => chv.includes(c.name) || c.name.includes(chv))) : null;
@@ -1158,6 +1218,7 @@ function shipFile(f) {
 function shipSettingsCard() {
   const f = shipFrom(), inp = (k, l, w) => `<p><label>${l}<br><input data-sf="${k}" value="${esc(f[k])}" style="width:100%;max-width:${w}px"></label></p>`;
   return `<div><h3>出货单</h3><p>印在出货单「发货」一栏和签收栏里的信息。</p>${inp('brand', '品牌', 240)}${inp('company', '公司', 360)}${inp('addr', '地址', 420)}${inp('mail', '邮箱', 240)}
+    <p class="hint" style="margin-top:14px">收款账户：印在出货单底部，方便对方付款（只存在你们自己的私有数据仓库里）。</p>${inp('bankName', '户名（空着 = 用上面的公司名）', 360)}${inp('bank', '开户银行', 360)}${inp('account', '银行账号', 360)}${inp('payNote', '付款说明（可选，例如：对公转账请备注单号）', 480)}
     <p><label>默认发货人<br><select data-sf="by">${[...new Set([...USERS, f.by])].map(u => `<option ${u === f.by ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></label></p></div>`;
 }
 
@@ -1498,7 +1559,8 @@ document.addEventListener('click', e => {
     ui.simp = null; ui.sopen[sid] = true; save(); render();
     if ($('#smsg')) $('#smsg').classList.add('ok'), $('#smsg').textContent = `已保存 ${month} 账单：${lines.reduce((x, l) => x + l.qty, 0)} 件记为卖出。明细在下面。`;
   }
-  else if (a === 'shch') { ui.sh.ch = id; const cv = C(id) && C(id).ship && C(id).ship.via; if (cv) ui.sh.via = cv; saveDraft(); render(); }
+  else if (a === 'shch') { ui.sh.ch = id; ui.sh.disc = null; ui.sh.pay = null; const cv = C(id) && C(id).ship && C(id).ship.via; if (cv) ui.sh.via = cv; saveDraft(); render(); }
+  else if (a === 'shdisc0') { ui.sh.disc = null; saveDraft(); render(); }
   else if (a === 'shstep') { const pid = b.dataset.spid; shipSet(pid, 'q', ((ui.sh.lines[pid] || {}).q || 0) + Number(b.dataset.d)); const i = $(`#view input.shq[data-spid="${pid}"]`); if (i) i.value = (ui.sh.lines[pid] || {}).q || ''; }
   else if (a === 'shgo') shipGo(b);
   else if (a === 'shclear') { if (!Object.keys(ui.sh.lines).length || twoStep(b, 'shclear', '确认清空')) { const ch = ui.sh.ch; ui.sh = newDraft(); ui.sh.ch = ch; saveDraft(); render(); } }
@@ -1535,6 +1597,9 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.classList.contains('shq')) shipSet(t.dataset.spid, 'q', t.value);
   else if (t.classList.contains('shs')) shipSet(t.dataset.spid, 's', t.value);
+  else if (t.classList.contains('shp')) { const L = ui.sh.lines[t.dataset.spid] || (ui.sh.lines[t.dataset.spid] = { q: 0, s: 0 }); L.p = t.value === '' ? null : Math.max(0, Number(t.value)); if (L.p == null) delete L.p; shipRefresh(); }
+  else if (t.id === 'shdisc') { const v = Number(t.value); ui.sh.disc = t.value === '' || isNaN(v) ? null : Math.min(100, Math.max(0, v)) / 100; const em = t.parentElement.querySelector('em'); if (em) em.textContent = discLabel(draftDisc(C(ui.sh.ch))); shipRefresh(); document.querySelectorAll('#view input.shp').forEach(i => { const p = P(i.dataset.spid); if (p && ui.sh.lines[p.id] && ui.sh.lines[p.id].q > 0) i.placeholder = fmt0(lineSP(p, C(ui.sh.ch)) ?? ''); }); }
+  else if (t.id === 'shpay') { ui.sh.pay = t.checked; shipRefresh(); }
   else if (t.id === 'shfind') { ui.sh.find = t.value; saveDraft(); render(true); }
   else if (t.dataset.shto) { const c = C(ui.sh.ch); if (c) { c.ship = Object.assign({}, c.ship, { [t.dataset.shto]: t.value.trim() }); shipRefresh(); } }
   else if (['shdate', 'shvia', 'shtrack'].includes(t.id)) { ui.sh[t.id.slice(2)] = t.value; if (t.id === 'shvia') { const l = $('#shtrackl'); if (l) l.hidden = t.value !== '邮寄'; } shipRefresh(); }
@@ -1567,7 +1632,8 @@ document.addEventListener('change', e => {
   if (t.id === 'shby') { ui.sh.by = t.value; shipRefresh(); return; }
   if (t.dataset.shto) { save(); return; }
   if (t.dataset.sf) { S.shipFrom = Object.assign(shipFrom(), { [t.dataset.sf]: t.value.trim() }); if (t.dataset.sf === 'by') { ui.sh.by = t.value; saveDraft(); } save(); return; }
-  if (t.dataset.spid || ['shdate', 'shvia', 'shtrack', 'shfind'].includes(t.id)) return;
+  if (t.dataset.spid || ['shdate', 'shvia', 'shtrack', 'shfind', 'shdisc'].includes(t.id)) return;
+  if (t.id === 'shpay') { ui.sh.pay = t.checked; shipRefresh(); return; }
   if (['gser', 'gcat', 'gcol', 'gnum'].includes(t.id)) { if (t.id !== 'gnum') $('#gnum').value = t.id === 'gcol' && $('#gnum').value ? $('#gnum').value : ''; genPreview(); return; }
   if (t.id === 'caladd') { const p = findProduct(t.value); if (p) { const keep = {}; document.querySelectorAll('#view tr[data-pid]').forEach(tr => { keep[tr.dataset.pid] = [tr.querySelector('.calin').value, (tr.querySelector('.calsel') || {}).value]; }); ui.scalAdd.push(p.id); render(); for (const [k, [v, h]] of Object.entries(keep)) { const i = $(`#view tr[data-pid="${k}"] .calin`); if (i) { i.value = v; i.dispatchEvent(new Event('input', { bubbles: true })); const se = $(`#view tr[data-pid="${k}"] .calsel`); if (se && h && [...se.options].some(o => o.value === h)) se.value = h; } } } }
   else if (t.id === 'smi') { ui.simp.mi = Number(t.value); render(); }
