@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-30';
+const APP_VERSION = '2026-12-30b';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -101,23 +101,96 @@ const Cloud = {
       : 'GitHub 返回错误 ' + r.status + (r.j && r.j.message ? '：' + r.j.message : '');
     return new Error(m);
   },
-  async get() {
-    const r = await this.req('GET', 'contents/' + this.path().split('/').map(encodeURIComponent).join('/'));
+  async getFile(path) {
+    const r = await this.req('GET', 'contents/' + path.split('/').map(encodeURIComponent).join('/'));
     if (r.status === 404) { const repo = await this.req('GET', ''); if (repo.status !== 200) throw this.fail(repo); return { missing: true }; }
     if (r.status !== 200) throw this.fail(r);
     let b64 = r.j.content;
-    if (!b64 && r.j.size) { const bl = await this.req('GET', 'git/blobs/' + r.j.sha); if (bl.status !== 200) throw this.fail(bl); b64 = bl.j.content; }
-    return { sha: r.j.sha, s: JSON.parse(fromB64(b64)) };
+    if (!b64 && r.j.size) { const bl = await this.req('GET', 'git/blobs/' + r.j.sha); if (bl.status !== 200) throw this.fail(bl); b64 = bl.j.content; }   // 超过 1MB 的文件要从 blob 取
+    return { sha: r.j.sha, text: fromB64(b64 || '') };
   },
-  async put(text, message) {
-    const body = { message, content: toB64(text) }; if (this.sha) body.sha = this.sha;
-    const r = await this.req('PUT', 'contents/' + this.path().split('/').map(encodeURIComponent).join('/'), body);
+  async putFile(path, text, message, sha) {
+    const body = { message, content: toB64(text) }; if (sha) body.sha = sha;
+    const r = await this.req('PUT', 'contents/' + path.split('/').map(encodeURIComponent).join('/'), body);
     if (r.status === 200 || r.status === 201) return r.j.content.sha;
     if (r.status === 409 || r.status === 422) return null;   // 对方刚改过，需要先合并
     throw this.fail(r);
   },
+  async get() { const r = await this.getFile(this.path()); return r.missing ? r : { sha: r.sha, s: JSON.parse(r.text) }; },
+  put(text, message) { return this.putFile(this.path(), text, message, this.sha); },
   cache() { try { localStorage.setItem(CACHE, JSON.stringify({ s: S, base: this.base, sha: this.sha, dirty: this.dirty, repo: this.cfg.owner + '/' + this.cfg.repo })); } catch (e) {} },
 };
+/* ---------- 产品小图 ----------
+   单独一个 img.json 放在数据仓库（和 data.json 同一层），不进 data.json：图片很少改，免得每记一笔都把图片传一遍。
+   data.json 里只记 S.imgRev（img.json 的版本号），另一台电脑看到版本变了才重新下载。没连 GitHub 时只存在这台电脑上。 */
+const IMGKEY = 'forphor-erp-img-v1', IMG_PX = 160;
+function dataBlob(d) { const i = d.indexOf(','), mime = (/data:([^;,]+)/.exec(d.slice(0, i)) || [])[1] || 'image/jpeg', bin = atob(d.slice(i + 1)), a = new Uint8Array(bin.length); for (let k = 0; k < bin.length; k++) a[k] = bin.charCodeAt(k); return new Blob([a], { type: mime }); }
+const Img = {
+  m: {}, sha: null, pend: {}, url: {}, busy: false, again: false, err: '', t: 0, got: false,
+  key() { return CLOUD && Cloud.ready() ? Cloud.cfg.owner + '/' + Cloud.cfg.repo : 'local'; },
+  path() { const p = Cloud.path(), i = p.lastIndexOf('/'); return (i >= 0 ? p.slice(0, i + 1) : '') + 'img.json'; },
+  boot() { try { const j = JSON.parse(localStorage.getItem(IMGKEY)); if (j && j.key === this.key()) { this.m = j.m || {}; this.sha = j.sha || null; this.pend = j.pend || {}; } } catch (e) {} },
+  keep() { try { localStorage.setItem(IMGKEY, JSON.stringify({ key: this.key(), m: this.m, sha: this.sha, pend: this.pend })); } catch (e) {} },
+  has(pid) { return !!this.m[pid]; },
+  src(pid) {   // 用 blob: 短链接放进页面，不把整串图片数据塞进 HTML
+    const d = this.m[pid]; if (!d) return ''; const o = this.url[pid]; if (o && o.d === d) return o.u;
+    if (o) URL.revokeObjectURL(o.u); let u = d; try { u = URL.createObjectURL(dataBlob(d)); } catch (e) {} this.url[pid] = { d, u }; return u;
+  },
+  set(pid, d) { if (d) this.m[pid] = d; else delete this.m[pid]; this.pend[pid] = d || null; this.keep(); this.push(); },
+  setMany(o) { for (const k in o) { this.m[k] = o[k]; this.pend[k] = o[k]; } this.keep(); this.push(); },
+  async pull() {   // 取回 GitHub 上的图片，再把这台电脑还没传上去的改动叠上去
+    if (!CLOUD || !Cloud.ready()) return false;
+    const r = await Cloud.getFile(this.path()); let items = {};
+    if (!r.missing) { try { items = JSON.parse(r.text).items || {}; } catch (e) {} }
+    for (const k in this.pend) { if (this.pend[k]) items[k] = this.pend[k]; else delete items[k]; }
+    const ch = (r.missing ? null : r.sha) !== this.sha || !this.got; this.m = items; this.sha = r.missing ? null : r.sha; this.got = true; this.keep(); return ch;
+  },
+  push() { if (!CLOUD) return; clearTimeout(this.t); this.t = setTimeout(() => this.flush(), 600); },
+  async flush() {
+    if (!CLOUD || !Cloud.ready() || !Object.keys(this.pend).length) return;
+    if (this.busy) { this.again = true; return; }
+    this.busy = true;
+    try {
+      if (!this.got) await this.pull();   // 第一次传之前先拿到仓库里已有的图，免得把另一台电脑加的图盖掉
+      for (let i = 0; ; i++) {
+        const snap = Object.assign({}, this.pend), n = Object.keys(snap).length;
+        const sha = await Cloud.putFile(this.path(), JSON.stringify({ v: 1, px: IMG_PX, items: this.m }), `${user}：产品图片 ${n} 张`, this.sha);
+        if (sha) { this.sha = sha; for (const k in snap) if (this.pend[k] === snap[k]) delete this.pend[k]; this.keep(); this.err = ''; if (S.imgRev !== sha) { S.imgRev = sha; save(); } break; }
+        if (i >= 3) throw new Error('图片保存冲突，等一下再试');
+        await this.pull();
+      }
+    } catch (e) { this.err = e.message; toast('图片还没传到 GitHub：' + e.message + '（先存在这台电脑上，下次会再传）'); }
+    this.busy = false; if (this.again) { this.again = false; this.flush(); }
+  },
+};
+Img.boot();
+function makeThumb(file) {   // 选的图片缩成 160 × 160 的小图：整张放进去，空的地方补福图底色
+  return new Promise((ok, no) => {
+    if (!file) return no(new Error('没有选到图片'));
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      let src = im, w = im.naturalWidth, h = im.naturalHeight;
+      while (Math.max(w, h) > IMG_PX * 2.5) { const c2 = document.createElement('canvas'); c2.width = Math.round(w / 2); c2.height = Math.round(h / 2); c2.getContext('2d').drawImage(src, 0, 0, c2.width, c2.height); src = c2; w = c2.width; h = c2.height; }   // 大图分几次缩，边缘不起锯齿
+      const c = document.createElement('canvas'); c.width = c.height = IMG_PX; const g = c.getContext('2d'); g.fillStyle = '#E8E4D9'; g.fillRect(0, 0, IMG_PX, IMG_PX);
+      const k = Math.min(IMG_PX / w, IMG_PX / h), dw = w * k, dh = h * k; g.imageSmoothingQuality = 'high'; g.drawImage(src, (IMG_PX - dw) / 2, (IMG_PX - dh) / 2, dw, dh);
+      URL.revokeObjectURL(u); ok(c.toDataURL('image/jpeg', 0.82));
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); no(new Error('这张图打不开：请用 JPG 或 PNG（iPhone 的 HEIC 先导出成 JPG）')); };
+    im.src = u;
+  });
+}
+const thumb = (p, cls = '') => { const u = Img.src(p.id); return u ? `<img class="pth ${cls}" src="${u}" alt="" draggable="false" data-pv="${p.id}">` : ''; };
+function importPack(pack) {   // Claude 做的图片包：按「品类 + 名称」对产品，对不上再按款号
+  const items = (pack && pack.items) || [], set = {}, used = new Set(), norm = x => String(x || '').replace(/\s+/g, '').toLowerCase(); let skip = 0, miss = 0;
+  for (const it of items) {
+    if (!it || !/^data:image\//.test(it.d || '')) continue;
+    let c = S.products.filter(p => norm(p.series) === norm(it.series) && norm(p.name) === norm(it.name));
+    if (c.length !== 1 && it.sku) { const k = S.products.filter(p => norm(p.sku) === norm(it.sku)); c = k.length === 1 ? k : k.filter(p => norm(p.name) === norm(it.name)); }
+    if (c.length !== 1 || used.has(c[0].id)) { miss++; continue; }
+    used.add(c[0].id); if (Img.has(c[0].id)) { skip++; continue; } set[c[0].id] = it.d;
+  }
+  Img.setMany(set); return { n: Object.keys(set).length, skip, miss };
+}
 let S = Store.load();
 let user = (() => { try { return localStorage.getItem(UKEY); } catch (e) { return null; } })() || USERS[0];
 const ui = { addto: null, addch: null, edit: false, rn: null, lp: '', cclosed: {}, q: '', act: null, show: 'all', cat: '', gen: null, smode: 'sold', simp: null, sopen: {}, scal: false, scalAdd: [], open: {}, closed: {}, lq: '', lt: '', lc: '', lh: false, lmax: 200, pq: '', pf: '', sch: '' };
@@ -401,19 +474,19 @@ function vStock() {
       if (closed) continue;
       for (const p of psAll) {
         const r = m[p.id], off = p.active === false;
-        rows += `<tr class="${off ? 'off' : ''}" ${ui.q ? '' : `data-drop="p:${p.id}" data-dir="v"`}><td class="c1 nm" style="${swatch(p)}" ${ui.q ? '' : `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"`}><button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品')}</td>`
+        rows += `<tr class="${off ? 'off' : ''}" ${ui.q ? '' : `data-drop="p:${p.id}" data-dir="v"`}><td class="c1 nm ${Img.has(p.id) ? 'hasimg' : ''} ${p.note ? 'hasnote' : ''}" style="${swatch(p)}" ${ui.q ? '' : `draggable="true" data-drag="p:${p.id}" title="按住可以上下拖动，调整同品类里的顺序"`}>${thumb(p)}<button class="link" data-act="open" data-id="${p.id}">${esc(p.name)}</button>${p.note ? '<i class="dot" title="有待确认事项"></i>' : ''}${eyeBtn('hidep', `data-id="${p.id}"`, off, '这个产品')}</td>`
           + cell(p, r, 'wh', 'c2 wh') + cell(p, r, 'in', 'cumin') + (p.stockOnly ? `<td class="n ro cumin cumsold so" title="灯架自己出库 ${r.soSold || 0} 个，括号 = 不计入卖出合计（卖灯按灯罩算）">${r.soSold ? '(' + r.soSold + ')' : ''}</td>` : `<td class="n ro cumin cumsold" title="各渠道累计卖出（直营 + 代发 + 寄售店已结算）">${r.sold || ''}</td>`) + cols.map(c => colCell(p, r, c)).join('') + `</tr>`;
         if (ui.open[p.id]) {
           const at = Object.entries(r.ch).filter(e => e[1]).map(([k, v]) => `${esc(C(k)?.name || k)} ${v}`).join('　') || '无';
           const f = (k, l, w, type = 'text') => `<label>${l}<input type="${type}" ${type === 'number' ? 'step="0.01" min="0"' : ''} ${k === 'series' ? 'list="serlist"' : ''} style="width:${w}px" data-pid="${p.id}" data-f="${k}" value="${esc(p[k] ?? '')}"></label>`;
-          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label><label class="chk" title="比如灯架：只看本仓和进货，不算卖出、不在渠道格里记"><input type="checkbox" data-pid="${p.id}" data-f="stockOnly" ${p.stockOnly ? 'checked' : ''}> 不计入卖出合计（灯架等配件：照常登记扣库存）</label><button class="sm" data-act="hidep" data-id="${p.id}">${p.active === false ? '恢复显示' : '隐藏'}</button></div>
+          rows += `<tr class="det"><td colspan="${ncol}"><div class="edit">${f('name', '名称', 110)}${f('series', '系列', 150)}<label>分类<select data-pid="${p.id}" data-f="cat"><option value=""></option>${CATS4.map(c => `<option ${p.cat === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>${f('sku', '款号', 110)}<button class="sm" data-act="gen" data-id="${p.id}">${ui.gen === p.id ? '收起' : '生成款号'}</button>${f('barcode', '条码', 130)}${f('cost', '成本 ¥', 70, 'number')}${f('price', '售价 ¥', 70, 'number')}<label>颜色<input type="color" data-pid="${p.id}" data-f="color" value="${colorOf(p) || '#e8e4da'}"></label>${imgCtl(p)}<label class="chk" title="比如灯架：只看本仓和进货，不算卖出、不在渠道格里记"><input type="checkbox" data-pid="${p.id}" data-f="stockOnly" ${p.stockOnly ? 'checked' : ''}> 不计入卖出合计（灯架等配件：照常登记扣库存）</label><button class="sm" data-act="hidep" data-id="${p.id}">${p.active === false ? '恢复显示' : '隐藏'}</button></div>
             ${ui.gen === p.id ? (() => { const k = skuParts(p.sku) || {}; const opt = (list, cur) => list.map(x => `<option value="${x[0]}" ${x[0] === cur ? 'selected' : ''}>${x[0]} · ${x[1]}</option>`).join('');
               return `<div class="gen" data-pid="${p.id}"><span>款号 = FF + 系列 + 品类 + 颜色 + 序号</span><select id="gser"><option value="">系列</option>${opt(SKU_SER, k.ser)}</select><select id="gcat"><option value="">品类</option>${opt(SKU_CAT, k.cat)}</select><select id="gcol"><option value="">颜色</option>${opt(SKU_COL, k.col)}</select><input id="gnum" type="number" min="1" max="99" placeholder="序号" value="${k.num ? Number(k.num) : ''}" style="width:64px"><b id="gout"></b><i id="gsw"></i><button class="sm" data-act="genok" data-id="${p.id}">用这个款号</button><span class="hint" id="ghint"></span></div>`; })() : ''}
             <div class="cp"><span>各渠道单价</span>${S.channels.filter(c => c.active !== false && c.type !== 'gift' && ((r.cum[c.id] || 0) > 0 || (r.ch[c.id] || 0) !== 0)).map(c => { const o = S.cprice && S.cprice[c.id] && S.cprice[c.id][p.id], d = p.price == null ? '' : Math.round(p.price * rateOf(c) * 100) / 100; const cr = S.crate && S.crate[c.id] && S.crate[c.id][p.id]; return `<label>${esc(c.name)}<input data-cp="${c.id}" data-pid="${p.id}" value="${o != null ? o : cr != null ? Math.round(cr * 100) + '%' : ''}" placeholder="${d}"></label>`; }).join('')}<span class="hint">只列出这个产品进过的店。留空 = 零售价 × 这家店的结算比例（直营就是零售价）；也可以填一口价（如 395）或单独的比例（如 40%）</span></div>
             <div>${p.en ? esc(p.en) + '　' : ''}现在在寄售店：${at}${r.adj ? '　盘点调整 ' + r.adj : ''}${p.note ? '<br>待确认：' + esc(p.note) : ''}</div></td></tr>`;
         }
       }
-      if (ed && !ui.q && ui.addto === cat + '|' + series) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="product" data-series="${esc(series)}" data-cat="${esc(cat)}" placeholder="${esc(series)} 的新颜色 / 花纹，输入名字" autofocus><button class="primary sm" data-act="addgo">添加</button><button class="sm" data-act="addto" data-k="" title="Esc">取消</button><span class="hint">按回车也可以</span></div></td></tr>`;
+      if (ed && !ui.q && ui.addto === cat + '|' + series) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="product" data-series="${esc(series)}" data-cat="${esc(cat)}" placeholder="${esc(series)} 的新颜色 / 花纹，输入名字" autofocus>${newPick()}<button class="primary sm" data-act="addgo">添加</button><button class="sm" data-act="addto" data-k="" title="Esc">取消</button><span class="hint">按回车也可以</span></div></td></tr>`;
     }
     if (ed && !ui.q && !chid && ui.addto === 'cat:' + cat) rows += `<tr class="add"><td colspan="${ncol}"><div class="addrow"><input data-add="series" data-cat="${esc(cat)}" placeholder="${esc(cat || '未分类')} 里的新品类，输入名字" autofocus><button class="primary sm" data-act="addgo">添加</button><button class="sm" data-act="addto" data-k="" title="Esc">取消</button><span class="hint">按回车也可以</span></div></td></tr>`;
   }
@@ -1094,7 +1167,7 @@ function vShip() {
       rows += `<tr class="grp"><td colspan="6">${esc(series || '未分类')}</td></tr>`;
       for (const p of ps) {
         const L = d.lines[p.id] || {}, wh = m[p.id].wh + back(p.id);
-        rows += `<tr class="${picked(p) ? 'on' : ''}" data-row="${p.id}"><td class="nm" style="${swatch(p)}">${esc(p.name)}</td><td class="sku">${esc(p.sku)}</td><td class="n ${wh <= 0 ? 'zero' : ''}">${wh}</td>
+        rows += `<tr class="${picked(p) ? 'on' : ''}" data-row="${p.id}"><td class="nm" style="${swatch(p)}">${thumb(p, 'm')}${esc(p.name)}</td><td class="sku">${esc(p.sku)}</td><td class="n ${wh <= 0 ? 'zero' : ''}">${wh}</td>
           <td class="ed"><span class="stp2"><button data-act="shstep" data-spid="${p.id}" data-d="-1" tabindex="-1">－</button><input class="shq" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.q || ''}"><button data-act="shstep" data-spid="${p.id}" data-d="1" tabindex="-1">＋</button></span></td>
           <td class="ed"><input class="shs" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.s || ''}" placeholder=""></td>
           <td class="ed n"><input class="shp" data-spid="${p.id}" type="number" min="0" step="0.01" inputmode="decimal" value="${L.p != null ? L.p : ''}" placeholder="${picked(p) ? fmt0(lineSP(Object.assign({}, p), c) ?? '') : ''}" title="这一单这款的结算单价；空着 = 按折扣自动算"></td></tr>`;
@@ -1259,16 +1332,24 @@ function shipSettingsCard() {
 }
 
 /* ---------- 产品 ---------- */
+function imgBtn(p) {   // 产品页、详情里的图片格：点一下选图，也可以把图片拖进来
+  const u = Img.src(p.id);
+  return `<button class="pimgb ${u ? 'on' : ''}" data-act="pimg" data-id="${p.id}" title="${u ? '点一下换图片；也可以把图片拖到这里' : '点一下选图片；也可以把图片拖到这里'}">${u ? `<img src="${u}" alt="" draggable="false" data-pv="${p.id}">` : '＋'}</button>${u ? `<button class="x pimgx" data-act="pimgdel" data-id="${p.id}" title="去掉这张图片">×</button>` : ''}`;
+}
+function imgCtl(p) { return `<span class="pimgset" data-imgdrop="${p.id}"><span>图片</span>${imgBtn(p)}</span>`; }
+function newPick() {   // 新增产品时一起选：行的颜色、图片（都可以不选）
+  return `<label class="npc" title="这一行的颜色；不选 = 按款号自动"><input type="color" class="npcolor" value="${esc(ui.npColor || '#e8e4da')}"><span>${ui.npColor ? '颜色' : '颜色（自动）'}</span></label><button class="pimgb sm ${ui.npImg ? 'on' : ''}" data-act="npimg" title="选一张图片（可以不选）">${ui.npImg ? `<img src="${ui.npImg}" alt="">` : '图片'}</button>${ui.npImg ? '<button class="x pimgx" data-act="npimgx" title="不要这张">×</button>' : ''}`;
+}
 function vProducts() {
   const used = new Set(S.tx.map(t => t.pid));
   const list = S.products.filter(p => match(p, ui.pq) && (ui.pf === 'note' ? p.note : ui.pf === 'cost' ? p.cost == null : ui.pf === 'bar' ? !p.barcode : true));
   const f = (p, k, cls = '', type = 'text') => `<td class="ed"><input class="${cls}" type="${type}" ${type === 'number' ? 'step="0.01" min="0" inputmode="decimal"' : ''} data-pid="${p.id}" data-f="${k}" value="${esc(p[k] ?? '')}"></td>`;
-  const rows = list.map(p => `<tr class="${ui.npnew === p.id ? 'newrow' : ''}">${f(p, 'series').replace('data-f="series"', 'data-f="series" list="serlist2"')}<td class="ed"><select data-pid="${p.id}" data-f="cat">${[...new Set([...CATS4, p.cat || ''])].map(c => `<option value="${esc(c)}" ${c === (p.cat || '') ? 'selected' : ''}>${esc(c || '未分类')}</option>`).join('')}</select></td>${f(p, 'name')}<td class="ed wide"><input data-pid="${p.id}" data-f="en" value="${esc(p.en ?? '')}"></td>${f(p, 'sku')}${f(p, 'barcode')}${f(p, 'cost', 'num', 'number')}${f(p, 'price', 'num', 'number')}<td class="ed wide"><input data-pid="${p.id}" data-f="note" value="${esc(p.note ?? '')}" title="${esc(p.note ?? '')}"></td><td><input type="checkbox" data-pid="${p.id}" data-f="active" ${p.active !== false ? 'checked' : ''}></td><td>${used.has(p.id) ? '' : `<button class="sm" data-act="delp" data-id="${p.id}">删除</button>`}</td></tr>`).join('');
+  const rows = list.map(p => `<tr class="${ui.npnew === p.id ? 'newrow' : ''}"><td class="pimg" data-imgdrop="${p.id}">${imgBtn(p)}</td>${f(p, 'series').replace('data-f="series"', 'data-f="series" list="serlist2"')}<td class="ed"><select data-pid="${p.id}" data-f="cat">${[...new Set([...CATS4, p.cat || ''])].map(c => `<option value="${esc(c)}" ${c === (p.cat || '') ? 'selected' : ''}>${esc(c || '未分类')}</option>`).join('')}</select></td>${f(p, 'name')}<td class="ed wide"><input data-pid="${p.id}" data-f="en" value="${esc(p.en ?? '')}"></td>${f(p, 'sku')}${f(p, 'barcode')}${f(p, 'cost', 'num', 'number')}${f(p, 'price', 'num', 'number')}<td class="ed wide"><input data-pid="${p.id}" data-f="note" value="${esc(p.note ?? '')}" title="${esc(p.note ?? '')}"></td><td><input type="checkbox" data-pid="${p.id}" data-f="active" ${p.active !== false ? 'checked' : ''}></td><td>${used.has(p.id) ? '' : `<button class="sm" data-act="delp" data-id="${p.id}">删除</button>`}</td></tr>`).join('');
   return `<p class="note">直接在格子里改，改完自动保存。成本和售价单位是人民币。款号、条码、售价来自贴纸汇总（标签总表）；「待确认」一栏写的是对应时拿不准的地方，确认后把那格清空即可。有流水的产品不能删除，只能取消「在售」。</p>
   <div class="tools"><input type="search" id="pq" placeholder="搜索名称 / 款号 / 条码" value="${esc(ui.pq)}">
     <select id="pf"><option value="">全部（${S.products.length}）</option><option value="note" ${ui.pf === 'note' ? 'selected' : ''}>只看待确认</option><option value="cost" ${ui.pf === 'cost' ? 'selected' : ''}>只看缺成本</option><option value="bar" ${ui.pf === 'bar' ? 'selected' : ''}>只看缺条码</option></select>
-    <span class="addp"><select id="npser" title="新产品放进哪个品类">${seriesOptions(ui.npser || '')}<option value="__new">＋ 新品类…</option></select><input id="npsern" placeholder="新品类名字" hidden><select id="npcat" hidden title="新品类属于哪个分类">${CATS4.map(c => `<option>${c}</option>`).join('')}</select><input data-add="np" id="npname" placeholder="新产品名字，例如 灯罩 · 绿"><button class="primary" data-act="addgo">新增产品</button></span><span class="hint">${list.length} 个</span></div>
-  <div class="wrap"><table><thead><tr><th>系列</th><th>分类</th><th>名称 / 变体</th><th>标签品名</th><th>款号</th><th>条码</th><th class="n">成本</th><th class="n">售价</th><th>待确认</th><th>在售</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><datalist id="serlist2">${[...new Set(S.products.map(p => p.series).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
+    <span class="addp"><select id="npser" title="新产品放进哪个品类">${seriesOptions(ui.npser || '')}<option value="__new">＋ 新品类…</option></select><input id="npsern" placeholder="新品类名字" hidden><select id="npcat" hidden title="新品类属于哪个分类">${CATS4.map(c => `<option>${c}</option>`).join('')}</select><input data-add="np" id="npname" placeholder="新产品名字，例如 灯罩 · 绿">${newPick()}<button class="primary" data-act="addgo">新增产品</button></span><span class="hint">${list.length} 个</span></div>
+  <div class="wrap"><table><thead><tr><th title="点一下选图片，或者把图片拖到格子里">图</th><th>系列</th><th>分类</th><th>名称 / 变体</th><th>标签品名</th><th>款号</th><th>条码</th><th class="n">成本</th><th class="n">售价</th><th>待确认</th><th>在售</th><th></th></tr></thead><tbody>${rows}</tbody></table></div><datalist id="serlist2">${[...new Set(S.products.map(p => p.series).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
 }
 
 /* ---------- 渠道 ---------- */
@@ -1304,10 +1385,17 @@ function vSettings() {
   <div><h3>数据保存在哪里</h3><p>现在是试用版，数据只存在这台电脑的这个浏览器里，Burke 那边看不到。上传到 GitHub 之后才会两人共用。试用期间建议改完就导出一份备份。</p></div>
   <div><h3>备份</h3><p>导出全部产品、渠道和流水为一个 JSON 文件；换电脑或出问题时可以导入恢复。</p><button data-act="export">导出备份</button> <button data-act="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div>
   <div><h3>导出库存表</h3><p>当前库存导出成 CSV，可以用 Excel / Numbers 打开。</p><button data-act="csv">导出 CSV</button></div>
+  ${imgSettingsCard()}
   ${shipSettingsCard()}
   <div><h3>恢复到初始数据</h3><p>丢弃这个浏览器里的所有修改，回到 2026-11-12 从旧表导入的状态。</p><button class="warn" data-act="reset">恢复初始数据</button><p class="msg" id="rmsg"></p></div></div>`;
 }
 
+function imgSettingsCard() {
+  const on = S.products.filter(p => p.active !== false), have = on.filter(p => Img.has(p.id)), no = on.filter(p => !Img.has(p.id));
+  return `<div><h3>产品图片</h3><p>在售 ${on.length} 款里有 <b>${have.length}</b> 款有图。库存页、出货页、产品页的名字前面会显示小图，鼠标停上去看大一点的。${CLOUD ? '图片存在 GitHub 数据仓库的 img.json 里，两台电脑都能看到。' : '图片存在这台电脑的浏览器里。'}</p>
+    <button data-act="imgpack">导入图片包</button><input type="file" id="imgpackf" accept=".json,application/json" hidden> <span class="hint">选 ERP系统 文件夹里的「forphor-erp-产品小图-….json」。已经有图的产品不会被覆盖。</span>
+    ${Img.err ? `<p class="neg">${esc(Img.err)}</p>` : ''}${no.length ? `<p class="hint">还没有图的 ${no.length} 款：${no.slice(0, 40).map(p => esc(p.series.replace(/（[^）]*）/g, '') + ' · ' + p.name)).join('、')}${no.length > 40 ? '…' : ''}。到「产品」页点那一行最前面的「＋」选图，或者把图片直接拖进去。</p>` : ''}</div>`;
+}
 function vCloud() {
   const c = Cloud.cfg, hist = c.owner && c.repo ? `https://github.com/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}/commits/main/${Cloud.path()}` : '';
   const state = !Cloud.ready() ? '还没连接。填好下面三项，点「保存并连接」。'
@@ -1326,6 +1414,7 @@ function vCloud() {
     <p class="hint">令牌只存在这台设备的这个浏览器里，不会上传到任何地方。换电脑、换浏览器、手机上打开，都要重新填一次。退出会清掉这台设备上的令牌和缓存，GitHub 上的数据不受影响。</p></div>
   <div><h3>备份</h3><p>导出全部数据为一个 JSON 文件，自己留一份。导入备份会<b>覆盖线上数据</b>（之前的版本在 GitHub 修改历史里还能找回）。</p><button data-act="export">导出备份</button> <button data-act="import">导入备份</button><input type="file" id="file" accept=".json,application/json" hidden></div>
   <div><h3>导出库存表</h3><p>当前库存导出成 CSV，可以用 Excel / Numbers 打开。</p><button data-act="csv">导出 CSV</button></div>
+  ${imgSettingsCard()}
   ${shipSettingsCard()}</div>`;
 }
 function syncStatus() {
@@ -1333,7 +1422,8 @@ function syncStatus() {
   if (!CLOUD) return;
   el.classList.toggle('neg', !!Cloud.err);
   setTimeout(() => { el.title = el.textContent; });
-  let w = $('#syncwarn'); const bad = !Cloud.ready() || !!Cloud.err;
+  let w = $('#syncwarn'); const bad = !Cloud.ready() || !!Cloud.err, had = !!w;
+  if (had !== bad && view === 'stock') setTimeout(fitGrid);
   if (bad) { if (!w) { w = document.createElement('div'); w.id = 'syncwarn'; const mn = document.querySelector('main'); if (mn) mn.insertBefore(w, mn.firstChild); } w.innerHTML = `⚠ 这台电脑的改动还没传到 GitHub${Cloud.err ? '：' + esc(Cloud.err) : '（还没连接）'}。现在录的库存和出货单只存在这台电脑上，另一台电脑看不到。<a href="#settings">去「设置」看看 →</a>`; } else if (w) w.remove();
   el.textContent = !Cloud.ready() ? '还没连接 GitHub，请到「设置」'
     : Cloud.err ? Cloud.err + (Cloud.dirty ? '。修改先存在本机，会自动重试' : '')
@@ -1352,6 +1442,7 @@ function changeNote(b, s) {   // 写进 GitHub 修改历史的一句话
     if (add) parts.push(`新增${add}条${name}`); if (mod) parts.push(`修改${mod}条${name}`); if (del) parts.push(`删除${del}条${name}`);
   }
   const det = txNew.slice(0, 3).map(t => { const p = (s.products || []).find(x => x.id === t.pid), c = (s.channels || []).find(x => x.id === t.ch); return `${(TYPES[t.type] || {}).l || t.type} ${p ? p.series + '·' + p.name : ''} ${t.qty}${c ? '（' + c.name + '）' : ''}`; });
+  if ((b.imgRev || '') !== (s.imgRev || '')) parts.push('更新产品图片');
   return (parts.join('，') || '调整显示 / 排序') + (det.length ? '：' + det.join('；') + (txNew.length > 3 ? '…' : '') : '');
 }
 const editing = () => !!(ui.act || ($('#dlg') && $('#dlg').open) || (document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName) && document.activeElement.id !== 'user'));
@@ -1371,6 +1462,7 @@ async function cloudPull(force) {
       Cloud.base = clone(r.s); Cloud.sha = r.sha; changed = true; viewState();
     }
     const first = !Cloud.loaded; Cloud.loaded = true; Cloud.last = new Date(); Cloud.cache(); syncStatus();
+    if (!Img.busy && (!Img.got || (S.imgRev && S.imgRev !== Img.sha))) Img.pull().then(ch => { if (ch) { if (editing()) Cloud.pending = true; else render(true); } if (Object.keys(Img.pend).length) Img.push(); }).catch(e => { Img.err = e.message; });
     if (changed || first) { if (editing()) Cloud.pending = true; else render(true); if (!first) toast('数据已更新（另一台设备刚改过）'); }
     if (Cloud.dirty) cloudPush();
   } catch (e) { Cloud.err = e.message; syncStatus(); if (view === 'settings') render(); }
@@ -1505,6 +1597,11 @@ document.addEventListener('click', e => {
   else if (a === 'show') { ui.show = b.dataset.v; render(); }
   else if (a === 'addto') { ui.addto = b.dataset.k && ui.addto !== b.dataset.k ? b.dataset.k : null; if (ui.addto) { const [c] = ui.addto.split('|'); if (c.startsWith('cat:')) ui.cclosed[c.slice(4)] = false; else { ui.cclosed[c] = false; ui.closed[ui.addto] = false; } } render(); const i = $('#view [autofocus]'); if (i) { i.focus(); i.scrollIntoView({ block: 'nearest' }); } }
   else if (a === 'addch') { ui.addch = ui.addch === id ? null : id; render(); const i = $('#view th.addc input'); if (i) { i.focus(); i.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } }
+  else if (a === 'pimg') { pickImg(id); }
+  else if (a === 'pimgdel') { if (twoStep(b, 'pimgdel' + id, '确认去掉')) { Img.set(id, null); render(); toast('已去掉图片'); } }
+  else if (a === 'npimg') { pickImg('__new'); }
+  else if (a === 'npimgx') { ui.npImg = ''; render(); }
+  else if (a === 'imgpack') { $('#imgpackf').click(); }
   else if (a === 'addgo') { const i = b.parentElement.querySelector('[data-add]'); if (i) doAdd(i); }
   else if (a === 'edit') { ui.edit = !ui.edit; ui.act = null; ui.addto = null; ui.addch = null; ui.rn = null; render(); }
   else if (a === 'rnch') { ui.rn = id; render(); const i = $('#view input.rn'); if (i) { i.focus(); i.select(); } }
@@ -1662,8 +1759,25 @@ document.addEventListener('input', e => {
   }
   else if (t.closest('#dlg') && rec && rec.armed) { rec.armed = false; $('#rs').textContent = '保存'; $('#rmsg2').textContent = ''; }
 });
+function pickImg(pid) {
+  let f = $('#imgpick'); if (!f) { f = document.createElement('input'); f.type = 'file'; f.id = 'imgpick'; f.accept = 'image/*'; f.hidden = true; document.body.appendChild(f); }
+  f.dataset.pid = pid; f.value = ''; f.click();
+}
+async function useImg(pid, file) {
+  try {
+    const d = await makeThumb(file);
+    if (pid === '__new') { ui.npImg = d; keepNewName(); render(); restoreNewName(); return; }
+    const p = P(pid); if (!p) return; Img.set(pid, d); render(); toast(`${p.name} 的图片已换好`);
+  } catch (er) { toast(er.message); }
+}
+let newNameKeep = null;   // 选图片时会重画页面，先记下正在写的新产品名字
+function keepNewName() { const i = $('#view [data-add="np"], #view [data-add="product"]'); newNameKeep = i ? { sel: i.id ? '#' + i.id : `[data-add="product"][data-series="${CSS.escape(i.dataset.series)}"]`, v: i.value } : null; }
+function restoreNewName() { if (!newNameKeep) return; const i = $('#view ' + newNameKeep.sel); if (i) { i.value = newNameKeep.v; i.focus(); } newNameKeep = null; }
 document.addEventListener('change', e => {
-  if (e.target.id === 'cellin') return;   // 库存格的输入框：回车 / 离开时由 commitInput 处理，不当成产品资料改
+  if (e.target.id === 'cellin') return;
+  if (e.target.id === 'imgpick') { const f = e.target.files[0]; if (f) useImg(e.target.dataset.pid, f); return; }
+  if (e.target.id === 'imgpackf') { const f = e.target.files[0]; e.target.value = ''; if (!f) return; f.text().then(t => { let j; try { j = JSON.parse(t); } catch (er) { toast('这个文件不是图片包'); return; } if (!j || j.kind !== 'forphor-erp-img') { toast('这个文件不是 ERP 的图片包'); return; } const r = importPack(j); render(); toast(`已导入 ${r.n} 款的图片` + (r.skip ? `，${r.skip} 款原来就有图没覆盖` : '') + (r.miss ? `，${r.miss} 张没对上产品（ERP 里可能没有这一款）` : '')); }); return; }
+  if (e.target.classList.contains('npcolor')) { ui.npColor = e.target.value; const sp = e.target.parentElement.querySelector('span'); if (sp) sp.textContent = '颜色'; return; }   // 库存格的输入框：回车 / 离开时由 commitInput 处理，不当成产品资料改
   if (e.target.id === 'npser') { const nw = e.target.value === '__new'; $('#npsern').hidden = !nw; $('#npcat').hidden = !nw; if (nw) $('#npsern').focus(); else { ui.npser = e.target.value; $('#npname').focus(); } return; }
   const t = e.target;
   if (t.id === 'shfile') { const f = t.files[0]; if (f) shipFile(f); t.value = ''; return; }
@@ -1716,6 +1830,7 @@ document.addEventListener('change', e => {
     else if (k === 'name') { c.name = t.value.trim() || c.name; t.value = c.name; save(); render(); } else if (k === 'short') { const v = t.value.trim(); if (!v || v === autoShort(c.name)) delete c.short; else c.short = v; save(); render(); } else if (k === 'type') { retypeChannel(c, t.value); render(); }
   }
 });
+function newPicked(p) { if (ui.npColor) p.color = ui.npColor; if (ui.npImg) Img.set(p.id, ui.npImg); ui.npColor = ''; ui.npImg = ''; save(); }
 function doAdd(inp) {   // 加渠道 / 品类 / 产品：回车和「添加」按钮都走这里
   const add = inp.dataset.add, v = inp.value.trim();
   if (!v) { inp.focus(); toast('先写名字'); return; }
@@ -1723,11 +1838,12 @@ function doAdd(inp) {   // 加渠道 / 品类 / 产品：回车和「添加」�
   if (add === 'np') {   // 产品页新增：放进选的品类（或新品类）
     const sv = $('#npser').value; let cat, ser;
     if (sv === '__new') { ser = $('#npsern').value.trim(); cat = $('#npcat').value; if (!ser) { $('#npsern').focus(); toast('先写新品类的名字'); return; } } else [cat, ser] = splitSeries(sv);
-    const np = addProduct(v, ser, cat); ui.npser = sv === '__new' ? (cat + '|' + ser) : sv; ui.npnew = np.id; ui.pq = ''; ui.pf = ''; render();
+    const np = addProduct(v, ser, cat); newPicked(np); ui.npser = sv === '__new' ? (cat + '|' + ser) : sv; ui.npnew = np.id; ui.pq = ''; ui.pf = ''; render();
     const row = $('#view tr.newrow'); if (row) { row.scrollIntoView({ block: 'center' }); const k = row.querySelector('input[data-f="sku"]'); if (k) k.focus(); }
     toast(`已加到 ${cat ? cat + ' / ' : ''}${ser}：${np.name}，接着填款号、条码、成本`); return;
   }
   const cat = inp.dataset.cat, p = add === 'series' ? addProduct('新产品', v, cat) : addProduct(v, inp.dataset.series, cat);
+  if (add === 'product') newPicked(p);
   ui.open[p.id] = add === 'series'; render(); toast(add === 'series' ? `已加品类「${v}」，下面改第一个颜色的名字` : `已加到 ${p.series}：${p.name}`);
   if (add === 'series') { const i = $(`#view input[data-pid="${p.id}"][data-f="name"]`); if (i) { i.focus(); i.select(); } }
   else { const i = $(`#view input[data-add="product"][data-series="${CSS.escape(p.series)}"]`); if (i) i.focus(); }
@@ -1789,14 +1905,31 @@ document.addEventListener('mouseover', e => {   // 十字定位：行变色，�
   if (hcol !== th) { if (hcol) hcol.classList.remove('hc'); if (th) th.classList.add('hc'); hcol = th; }
   if (!ui.act && pc && col) cellInfo(pc.dataset.pid, col);
 });
+document.addEventListener('mouseover', e => {
+  const im = e.target.closest && e.target.closest('img[data-pv]'); let pv = $('#imgpv');
+  if (!im) { if (pv) pv.hidden = true; return; }
+  if (!pv) { pv = document.createElement('div'); pv.id = 'imgpv'; document.body.appendChild(pv); }
+  const p = P(im.dataset.pv), r = im.getBoundingClientRect();
+  pv.innerHTML = `<img src="${im.src}" alt=""><span>${p ? esc(p.series.replace(/（[^）]*）/g, '') + ' · ' + p.name) : ''}</span>`; pv.hidden = false;
+  const x = r.right + 10 + 172 > innerWidth ? r.left - 182 : r.right + 10, y = Math.min(innerHeight - 200, Math.max(8, r.top - 70));
+  pv.style.left = x + 'px'; pv.style.top = y + 'px';
+});
+document.addEventListener('dragover', e => { const z = e.target.closest && e.target.closest('[data-imgdrop]'); if (z && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); z.classList.add('imgover'); } });
+document.addEventListener('dragleave', e => { const z = e.target.closest && e.target.closest('[data-imgdrop]'); if (z) z.classList.remove('imgover'); });
+document.addEventListener('drop', e => { const z = e.target.closest && e.target.closest('[data-imgdrop]'); if (!z || !e.dataTransfer || !e.dataTransfer.files.length) return; e.preventDefault(); z.classList.remove('imgover'); useImg(z.dataset.imgdrop, e.dataTransfer.files[0]); });
 function fitGrid() {   // 让所有渠道尽量一屏放下：按屏幕宽度算每一列多宽，放不下再收一点
   const w = $('#view .wrap.grid'); if (!w) return;
   const t = w.querySelector('table'), ths = [...w.querySelectorAll('thead tr:nth-child(2) th:not(.addc)')], nsub = ths.filter(x => x.classList.contains('sub')).length, units = Math.max(1, ths.length - nsub + nsub * 0.72);
   const avail = w.clientWidth - ((w.querySelector('thead th.c1') || {}).offsetWidth || 128) - 48 - 44 - 44 - 2 - [...w.querySelectorAll('thead th.addc')].reduce((a, x) => a + x.offsetWidth, 0);
-  let cw = Math.max(w.classList.contains('editing') ? 58 : 40, Math.min(78, Math.floor(avail / units)));   // 整理时名字要看全，宁可横向滚动
+  const ed = w.classList.contains('editing'); t.style.zoom = ''; w.classList.remove('tight');
+  let cw = Math.max(ed ? 58 : 40, Math.min(78, Math.floor(avail / units)));   // 整理时名字要看全，宁可横向滚动
   const set = () => { w.style.setProperty('--cw', cw + 'px'); w.style.setProperty('--cs', Math.round(cw * 0.72) + 'px'); };
-  set();
-  for (let i = 0; i < 4 && !w.classList.contains('editing'); i++) { const over = t.scrollWidth - w.clientWidth; if (over <= 0 || cw <= 40) break; cw = Math.max(40, cw - Math.ceil(over / units)); set(); }
+  const shrink = min => { for (let i = 0; i < 5; i++) { const over = t.scrollWidth - w.clientWidth; if (over <= 0 || cw <= min) break; cw = Math.max(min, cw - Math.ceil(over / units)); set(); } };
+  set(); if (!ed) shrink(40);
+  if (!ed && t.scrollWidth > w.clientWidth) {   // 渠道多、寄售格里还有「卖 N」：字距收紧，列再窄一点
+    w.classList.add('tight'); cw = Math.min(cw, 40); set(); shrink(32);
+    if (t.scrollWidth > w.clientWidth) t.style.zoom = String(Math.max(0.72, Math.floor((w.clientWidth - 2) / t.scrollWidth * 1000) / 1000));   // 还放不下：整张表等比缩小
+  }
   for (const sp of w.querySelectorAll('thead th.r2>span.cn')) { sp.parentElement.classList.remove('tight'); if (sp.scrollWidth > sp.clientWidth) sp.parentElement.classList.add('tight'); }
   const top = w.getBoundingClientRect().top, sb = $('#sbar');
   w.style.maxHeight = Math.max(240, innerHeight - top - (sb ? sb.offsetHeight : 0) - 10) + 'px';
