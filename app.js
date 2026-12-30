@@ -2,7 +2,7 @@
    数据结构：products 产品 / channels 渠道 / tx 流水。库存全部由流水计算。 */
 (() => {
 'use strict';
-const APP_VERSION = '2026-12-23';
+const APP_VERSION = '2026-12-30';
 const KEY = 'forphor-erp-v2', UKEY = 'forphor-erp-user';
 const USERS = ['Long', 'Burke'];
 // need: 该类型需要哪一类渠道；null = 不需要渠道
@@ -1044,8 +1044,11 @@ function shipMeta(rows) {
 function shipDoneHTML(s) {
   const pcs = s.lines.reduce((a, l) => a + l.qty, 0), what = s.type === 'consign' ? `${s.chName} 在店 +${pcs}` : s.type === 'gift' ? `赠送 +${pcs}` : `${s.chName} 卖出 +${pcs}`;
   const sync = !CLOUD ? '' : (!Cloud.ready() || Cloud.err) ? `<span class="neg">但还没传到 GitHub（${esc(Cloud.err || '没连接')}），另一台电脑暂时看不到</span>` : '<span>已存进 GitHub 数据，另一台电脑刷新就能看到</span>';
-  return `<div class="shdone"><div><b>✓ ${esc(s.no)} 已出库</b>　库存页已自动同步：本仓 −${pcs}，${esc(what)}，不用再录一遍。　${sync}</div>
-    <div class="btns"><button class="primary" data-act="shpdf" data-id="${s.id}">下载 PDF</button><button data-act="shxls" data-id="${s.id}">下载 Excel</button><button data-act="shprint" data-id="${s.id}">打印</button><button class="link" data-act="gostock">看库存 →</button><button class="x mv" data-act="shdone" title="关掉">×</button></div></div>`;
+  const ed = ui.shDoneEdit && ui.shDoneEdit.id === s.id ? ui.shDoneEdit : null;
+  const head = ed ? `<b>✓ ${esc(s.no)} 已修改</b>　库存已按新的数量重算${ed.d ? `（比原单${ed.d > 0 ? '多' : '少'} ${Math.abs(ed.d)} 件，本仓${ed.d > 0 ? '−' : '+'}${Math.abs(ed.d)}）` : ''}；下载的出货单也是新的。`
+    : `<b>✓ ${esc(s.no)} 已出库</b>　库存页已自动同步：本仓 −${pcs}，${esc(what)}，不用再录一遍。`;
+  return `<div class="shdone"><div>${head}　${sync}</div>
+    <div class="btns"><button class="primary" data-act="shpdf" data-id="${s.id}">下载 PDF</button><button data-act="shxls" data-id="${s.id}">下载 Excel</button><button data-act="shprint" data-id="${s.id}">打印</button><button data-act="shedit" data-id="${s.id}">修改</button><button class="link" data-act="gostock">看库存 →</button><button class="x mv" data-act="shdone" title="关掉">×</button></div></div>`;
 }
 
 const SH_CSV = ['出货单号', '日期', '店铺', '类型', '产品编号', '款号', '品名', '条码', '零售价', '数量', '其中样品', '寄送方式', '快递单号', '发货人'];
@@ -1064,7 +1067,7 @@ function shipPaySec(c) {   // 出货页的「结算」一栏
   return `<div class="shsec"><h3>结算<span class="hint">${c ? `默认按「渠道」页这家店的比例（福图拿 ${Math.round(rateOf(c) * 100)}%）；个别款的特价在下面产品行的「结算价」里改` : '选了店铺才有'}</span></h3>
     <div class="shf"><label>结算折扣<span class="pctin"><input id="shdisc" type="number" min="0" max="100" step="0.5" value="${r2(disc * 100)}" ${c ? '' : 'disabled'}> %<em>${c ? discLabel(disc) : ''}</em></span></label>
     <label class="chk"><input type="checkbox" id="shpay" ${pay ? 'checked' : ''} ${c ? '' : 'disabled'}> 出货单上印结算金额${f.account ? '和收款账户' : ''}</label>
-    ${d.disc != null && c ? '<button class="link" data-act="shdisc0">恢复默认</button>' : ''}</div>
+    ${d.disc != null && c && Math.abs(d.disc - rateOf(c)) > 1e-9 ? '<button class="link" data-act="shdisc0">恢复默认</button>' : ''}</div>
     ${cs ? '<p class="hint">寄售：出货单上印的是「结算参考」，实际按每月售出结算。</p>' : ''}${!f.account ? '<p class="hint">收款账户还没填：到「设置 → 出货单」填一次，以后每张单子底部都会印上。</p>' : ''}</div>`;
 }
 function shipRefresh() {
@@ -1074,7 +1077,10 @@ function shipRefresh() {
 }
 function vShip() {
   const d = ui.sh, c = C(d.ch), m = compute(), to = (c && c.ship) || {};
-  const chs = SHIP_ORDER.flatMap(t => S.channels.filter(x => x.type === t && x.active !== false));
+  let E = d.edit && ships().find(x => x.id === d.edit), lost = '';
+  if (d.edit && !E && (!CLOUD || Cloud.ready())) { lost = d.no; d.edit = null; d.no = ''; saveDraft(); }   // 要改的单在另一台电脑被撤销了
+  const back = pid => E ? shipTxOf(E.id).filter(t => t.pid === pid).reduce((a, t) => a + t.qty, 0) : 0;   // 修改时：这张单原来的数量算回本仓
+  const chs = SHIP_ORDER.flatMap(t => S.channels.filter(x => x.type === t && (x.active !== false || x.id === d.ch)));
   const chips = chs.map(x => `<button class="chip ${x.id === d.ch ? 'on' : ''}" data-act="shch" data-id="${x.id}">${esc(x.name)}<small>${CH_TYPES[x.type]}</small></button>`).join('');
   const toF = (k, l, cls = '') => `<label class="${cls}">${l}<input data-shto="${k}" value="${esc(to[k] || '')}" ${k === 'org' && c ? `placeholder="${esc(c.name)}"` : ''} ${c ? '' : 'disabled'}></label>`;
   const vs = viewState(), hs = new Set(vs.hideSeries), hc = new Set(vs.hideCat), q = String(d.find || '').trim();
@@ -1087,7 +1093,7 @@ function vShip() {
     for (const [series, ps] of groups(list.filter(p => (p.cat || '') === cat))) {
       rows += `<tr class="grp"><td colspan="6">${esc(series || '未分类')}</td></tr>`;
       for (const p of ps) {
-        const L = d.lines[p.id] || {}, wh = m[p.id].wh;
+        const L = d.lines[p.id] || {}, wh = m[p.id].wh + back(p.id);
         rows += `<tr class="${picked(p) ? 'on' : ''}" data-row="${p.id}"><td class="nm" style="${swatch(p)}">${esc(p.name)}</td><td class="sku">${esc(p.sku)}</td><td class="n ${wh <= 0 ? 'zero' : ''}">${wh}</td>
           <td class="ed"><span class="stp2"><button data-act="shstep" data-spid="${p.id}" data-d="-1" tabindex="-1">－</button><input class="shq" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.q || ''}"><button data-act="shstep" data-spid="${p.id}" data-d="1" tabindex="-1">＋</button></span></td>
           <td class="ed"><input class="shs" data-spid="${p.id}" type="number" min="0" inputmode="numeric" value="${L.s || ''}" placeholder=""></td>
@@ -1095,10 +1101,12 @@ function vShip() {
       }
     }
   }
-  const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr><td><b>${esc(s.no)}</b></td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td class="n">${s.pay ? money(shipTotal(s)) : '—'}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
-    <td class="shbtns"><button class="sm" data-act="shpdf" data-id="${s.id}">PDF</button> <button class="sm" data-act="shxls" data-id="${s.id}">Excel</button> <button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
+  const recs = ships().slice().reverse().map(s => { const pcs = s.lines.reduce((a, l) => a + l.qty, 0); return `<tr class="${E && E.id === s.id ? 'editing' : ''}"><td><b>${esc(s.no)}</b>${s.edited ? `<small class="edtag" title="${esc(s.edited.by + ' ' + s.edited.at + ' 修改过')}">改</small>` : ''}</td><td>${esc(s.date)}</td><td>${esc(s.chName)}</td><td>${esc(CH_TYPES[s.type] || '')}</td><td class="n">${s.lines.length}</td><td class="n">${pcs}</td><td class="n">${s.pay ? money(shipTotal(s)) : '—'}</td><td>${esc(s.by)}</td><td>${esc([s.via, s.track].filter(Boolean).join(' '))}</td>
+    <td class="shbtns"><button class="sm" data-act="shpdf" data-id="${s.id}">PDF</button> <button class="sm" data-act="shxls" data-id="${s.id}">Excel</button> <button class="sm" data-act="shprint" data-id="${s.id}">打印</button> <button class="sm" data-act="shedit" data-id="${s.id}">修改</button> <button class="sm" data-act="shundo" data-id="${s.id}">撤销</button></td></tr>`; }).join('');
   const done = ui.shDone && ships().find(x => x.id === ui.shDone);
-  return `${done ? shipDoneHTML(done) : ''}<p class="note">① 选店铺　② 填出货数量　③ 点「出库」：库存页自动扣减，不用再录一遍；然后下载 PDF 或 Excel 出货单。出货记录存在 GitHub 数据里，两台电脑都能看到、都能下载。发错了在最下面撤销整单。</p>
+  const editBar = E ? `<div class="shediting"><div><b>正在修改 ${esc(E.no)}</b>　${esc(E.date)} · ${esc(E.chName)}　改好点下面的「保存修改」：库存按新数量重算，单号不变。「本仓」一栏已把这张单原来的数量算回去。</div><button data-act="shcancel">取消修改</button></div>`
+    : lost ? `<div class="shediting lost"><div>要修改的 ${esc(lost)} 已经不在出货记录里（可能在另一台电脑撤销了）。下面的内容还在，点「出库」会按新单出库。</div></div>` : '';
+  return `${done ? shipDoneHTML(done) : ''}${editBar}<p class="note">① 选店铺　② 填出货数量　③ 点「出库」：库存页自动扣减，不用再录一遍；然后下载 PDF 或 Excel 出货单。出货记录存在 GitHub 数据里，两台电脑都能看到、都能下载。发错了在最下面点「修改」改数量，或「撤销」整单。</p>
   <div class="ship"><div class="shl">
     <div class="shsec"><h3>店铺</h3><div class="chipset">${chips}</div><p class="hint">${c ? SHIP_HINT[c.type] || '' : '选一家店，收货信息会自动带出来。'}</p></div>
     <div class="shsec"><h3>收货信息<span class="hint">第一次填好，下次选这家店会自动带出</span></h3><div class="shf">${toF('org', '收货方', 'w2')}${toF('person', '收件人')}${toF('phone', '电话')}${toF('addr', '地址', 'w4')}</div></div>
@@ -1106,7 +1114,7 @@ function vShip() {
     ${shipPaySec(c)}
     <div class="shsec"><h3>产品<input type="search" id="shfind" placeholder="搜索名称 / 款号 / 条码" value="${esc(d.find)}"></h3>
       <div class="wrap shlist"><table><thead><tr><th>产品</th><th>款号</th><th class="n">本仓</th><th>出货数量</th><th>其中样品</th><th class="n">结算价</th></tr></thead><tbody>${rows || '<tr><td colspan="6" class="empty">没有符合的产品</td></tr>'}</tbody></table></div></div>
-    <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span><button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库</button><p class="msg" id="shmsg2"></p></div>
+    <div class="shbar"><span class="shsum" id="shsum">${shipSum()}</span>${E ? '<button data-act="shcancel">取消修改</button><button class="primary" data-act="shgo">保存修改</button>' : '<button data-act="shclear">清空</button><button class="primary" data-act="shgo">出库</button>'}<p class="msg" id="shmsg2"></p></div>
     <div class="tools"><button data-act="shfile">导入出货单 Excel / CSV</button><input type="file" id="shfile" accept=".csv,.xlsx,.xls,text/csv" hidden><span class="hint">下载的 Excel 出货单、或自己在 Excel 里做的单子都能导进来，核对后再点「出库」。</span></div><p class="msg" id="shmsg"></p>
   </div>
   <div class="shr"><p class="hint">打印预览（A4）</p><div class="shprev" id="shprev">${shipHTML(shipFromDraft())}</div></div></div>
@@ -1120,23 +1128,51 @@ function shipSet(pid, k, v) {
   const tr = $(`#view tr[data-row="${pid}"]`); if (tr) { tr.classList.toggle('on', !!(L.q > 0)); const pi = tr.querySelector('input.shp'); if (pi) pi.placeholder = L.q > 0 ? fmt0(lineSP(P(pid), C(ui.sh.ch)) ?? '') : ''; }
   shipRefresh();
 }
+/* 修改已出库的单子：读回出货页 → 改 → 「保存修改」时整单替换：旧流水删掉、按新数量重记，单号不变 */
+const shipTxOf = id => S.tx.filter(t => t.ship === id);
+function shipEdit(id, btn) {
+  const s = ships().find(x => x.id === id); if (!s) return;
+  const miss = s.lines.filter(l => !P(l.pid)); if (miss.length) { toast(miss.map(l => l.name).join('、') + ' 已经从产品里删掉了，这张单不能修改，只能撤销后重开'); return; }
+  const dirty = ui.sh.edit !== id && Object.values(ui.sh.lines).some(l => l.q > 0);
+  if (dirty && !twoStep(btn, 'shedit' + id, '草稿会被替换，再点一次')) return;
+  const lines = {}; for (const l of s.lines) lines[l.pid] = { q: l.qty, s: l.sample || 0 };
+  ui.sh = Object.assign(newDraft(), { ch: s.ch, date: s.date, via: normVia(s.via) || '邮寄', track: s.track || '', by: s.by || shipFrom().by, lines, no: s.no,
+    disc: s.disc != null ? s.disc : null, pay: s.pay === undefined ? false : !!s.pay, edit: id });   // 以前没印结算的老单子，默认还是不印
+  const c = C(s.ch);   // 原单的结算价：和自动算的不一样的才写进「结算价」格，保持原价
+  for (const l of s.lines) { if (l.sp == null) continue; const a = lineSP(P(l.pid), c); if (a == null || Math.abs(a - l.sp) > 0.005) lines[l.pid].p = l.sp; }
+  saveDraft(); ui.shDone = null; render(); scrollTo(0, 0);
+}
 function shipGo(btn) {
   const d = ui.sh, c = C(d.ch), msg = $('#shmsg2'); msg.classList.remove('ok');
   if (!c) { msg.textContent = '请先选店铺。'; return; }
   const s = shipFromDraft();
-  if (!s.lines.length) { msg.textContent = '还没有填出货数量。'; return; }
+  const E = d.edit && ships().find(x => x.id === d.edit);
+  if (!s.lines.length) { msg.textContent = E ? '一件都没有了：要作废这张单，请在下面出货记录里点「撤销」。' : '还没有填出货数量。'; return; }
   if (!d.date) { msg.textContent = '请填发货日期。'; return; }
   const over = s.lines.filter(l => l.sample > l.qty); if (over.length) { msg.textContent = over.map(l => l.name).join('、') + '：样品数不能比出货数量多。'; return; }
-  if (ships().some(x => x.no === s.no)) { msg.textContent = `单号 ${s.no} 已经出库过了，不会重复扣库存。`; return; }
-  const m = compute(), short = s.lines.filter(l => l.qty > m[l.pid].wh);
-  if (short.length && !twoStep(btn, 'shshort', '本仓不够，仍然出库')) { msg.textContent = short.map(l => `${l.name} 本仓只有 ${m[l.pid].wh} 件`).join('；') + '。确认无误请再点一次。'; return; }
-  const id = uid(), type = SHIP_TX[c.type] || 'sale';
-  Object.assign(s, { id, by: s.by || shipFrom().by, created: user }); if (s.via !== '邮寄') s.track = '';
+  if (ships().some(x => x.no === s.no && x.id !== d.edit)) { msg.textContent = `单号 ${s.no} 已经出库过了，不会重复扣库存。`; return; }
+  const old = E ? shipTxOf(E.id) : [], oq = (pid, ch) => old.filter(t => t.pid === pid && (ch == null || t.ch === ch)).reduce((a, t) => a + t.qty, 0);
+  const m = compute(), short = s.lines.filter(l => l.qty > m[l.pid].wh + oq(l.pid));   // 修改时：这张单原来的数量先算回本仓
+  if (short.length && !twoStep(btn, 'shshort', E ? '本仓不够，仍然保存' : '本仓不够，仍然出库')) { msg.textContent = short.map(l => `${l.name} 本仓只有 ${m[l.pid].wh + oq(l.pid)} 件`).join('；') + '。确认无误请再点一次。'; return; }
+  if (E) {   // 寄售店已经结算卖出的，改少了在店会变负数
+    const neg = [];
+    for (const t of old) { const oc = C(t.ch); if (!oc || oc.type !== 'consign' || neg.some(x => x.pid === t.pid && x.ch === t.ch)) continue;
+      const nq = c.id === t.ch ? s.lines.filter(l => l.pid === t.pid).reduce((a, l) => a + l.qty, 0) : 0, left = (m[t.pid].ch[t.ch] || 0) - oq(t.pid, t.ch) + nq;
+      if (left < 0) neg.push({ pid: t.pid, ch: t.ch, txt: `${printName(P(t.pid))} 在 ${oc.name} 会变成 ${left}（店里已结算卖出）` }); }
+    if (neg.length && !twoStep(btn, 'shneg', '在店会变负数，仍然保存')) { msg.textContent = neg.map(x => x.txt).join('；') + '。确认无误请再点一次。'; return; }
+  }
+  const id = E ? E.id : uid(), type = SHIP_TX[c.type] || 'sale';
+  Object.assign(s, { id, by: s.by || shipFrom().by, created: E ? E.created : user }); if (s.via !== '邮寄') s.track = '';
+  if (E) s.edited = { by: user, at: today() };
   c.ship = Object.assign({}, c.ship, { via: s.via });
-  for (const l of s.lines) S.tx.push({ id: uid(), date: s.date, pid: l.pid, type, ch: c.id, qty: l.qty, by: user, note: '出货 ' + s.no + (l.sample ? '（含样品 ' + l.sample + '）' : ''), ship: id });
-  ships().push(s); save();
+  if (E) S.tx = S.tx.filter(t => t.ship !== id);
+  for (const l of s.lines) S.tx.push({ id: uid(), date: s.date, pid: l.pid, type, ch: c.id, qty: l.qty, by: user, note: '出货 ' + s.no + (E ? '（已修改）' : '') + (l.sample ? '（含样品 ' + l.sample + '）' : ''), ship: id });
+  const pcs = s.lines.reduce((a, l) => a + l.qty, 0);
+  if (E) { const i = ships().indexOf(E); S.ships[i] = s; ui.shDoneEdit = { id, d: pcs - E.lines.reduce((a, l) => a + l.qty, 0) }; }
+  else { ships().push(s); ui.shDoneEdit = null; }
+  save();
   ui.sh = newDraft(); saveDraft(); ui.shDone = id; render(); scrollTo(0, 0);
-  toast(`${s.no} 已出库：${s.lines.length} 款 ${s.lines.reduce((a, l) => a + l.qty, 0)} 件，库存页已同步`);
+  toast(E ? `${s.no} 已修改：${s.lines.length} 款 ${pcs} 件，库存已按新数量重算` : `${s.no} 已出库：${s.lines.length} 款 ${pcs} 件，库存页已同步`);
 }
 
 /* 导入出货单 CSV / Excel：读进来先填到出货页，核对后再出库 */
@@ -1569,7 +1605,9 @@ document.addEventListener('click', e => {
   else if (a === 'shpdf' || a === 'shxls') { const s = ships().find(x => x.id === id); if (s) shipDownload(b, s, a === 'shpdf' ? 'pdf' : 'xlsx'); }
   else if (a === 'shdone') { ui.shDone = null; render(); }
   else if (a === 'gostock') { location.hash = '#stock'; }
-  else if (a === 'shundo') { if (twoStep(b, 'shundo' + id, '确认撤销，货退回本仓')) { S.tx = S.tx.filter(t => t.ship !== id); S.ships = ships().filter(x => x.id !== id); if (ui.shDone === id) ui.shDone = null; save(); render(); toast('已撤销这张出货单'); } }
+  else if (a === 'shundo') { if (twoStep(b, 'shundo' + id, '确认撤销，货退回本仓')) { S.tx = S.tx.filter(t => t.ship !== id); S.ships = ships().filter(x => x.id !== id); if (ui.shDone === id) ui.shDone = null; if (ui.sh.edit === id) { ui.sh = newDraft(); saveDraft(); } save(); render(); toast('已撤销这张出货单'); } }
+  else if (a === 'shedit') shipEdit(id, b);
+  else if (a === 'shcancel') { ui.sh = newDraft(); saveDraft(); render(); toast('已取消修改，原单没有变'); }
   else if (a === 'export') download(today() + '-forphor-erp-备份.json', JSON.stringify(S), 'application/json');
   else if (a === 'import') { if (!CLOUD || twoStep(b, 'import', '确认：用备份覆盖线上数据')) $('#file').click(); }
   else if (a === 'cconnect') {

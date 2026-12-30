@@ -766,3 +766,9 @@ td.ed select[data-f="cat"]{width:104px;min-width:104px}
 .shf label.chk{display:flex;align-items:center;gap:6px;align-self:end;padding-bottom:8px}
 .shlist input.shp{width:84px;text-align:right}
 .shlist tr:not(.on) input.shp{opacity:.35}
+/* 12-30 修改已出库的单子 */
+.shediting{display:flex;justify-content:space-between;align-items:center;gap:10px 16px;flex-wrap:wrap;margin:12px 0 6px;padding:10px 14px;border:1px dashed var(--ink);background:#fbf6e9;font-size:13px}
+.shediting b{font-weight:600}
+.shediting.lost{border-color:var(--red);color:var(--red);background:var(--paper)}
+tr.editing td{background:#fbf6e9}
+small.edtag{display:inline-block;margin-left:5px;padding:0 3px;border:1px solid var(--mute);color:var(--mute);font-size:10px;line-height:13px;vertical-align:1px}
